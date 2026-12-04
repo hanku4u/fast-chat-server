@@ -5,14 +5,26 @@ small deployments (departments inside a large company), with SQLite/Postgres
 storage, optional Redis/Dragonfly, and a first-class API for defining LLM agents
 on top of Pydantic AI.
 
+## Decisions log
+
+| # | Question | Decision (2026-12-04) | Consequence in this plan |
+|---|---|---|---|
+| D1 | Can we own root paths on the host app? | **Yes** | `matrix.install(host)` (Mode A) is the supported integration; Mode B is a fallback only. |
+| D2 | Element X / Sliding Sync? | **No.** Backend only; other teams build their own frontends | No first-party UI. The deliverable is a stable, documented Client-Server API plus SDK guidance (section 9). `/sync` v3 is the only sync API in v1. |
+| D3 | Identity provider | **GitLab SSO** (OIDC) | GitLab is the only login method in v1; users are created on first login (section 8). |
+| D4 | Unencrypted rooms by default? | **Yes** | E2EE key endpoints move out of Phase 1. Encryption is off by policy in v1, and agents work in every room. |
+| D5 | Package name | `fast-chat-server` / `fast_chat_server` | — |
+
 ---
 
 ## 1. Goals and non-goals
 
 **Goals**
-- Speak enough of the Matrix spec (Client-Server + Server-Server) that stock
-  clients (Element Web/Desktop) work and department servers federate with each
-  other.
+- **Backend only.** Implement enough of the Matrix spec (Client-Server and
+  Server-Server) that other teams can build their own frontends with standard
+  Matrix SDKs, and department servers federate with each other.
+- A frontend-friendly contract: CORS per origin, OpenAPI docs, custom event
+  types, a documented `/_fcs/v1` extension API, and example clients.
 - Ship as a library: `pip install fast-chat-server`, then mount into an existing
   FastAPI app, or run standalone with one command.
 - One codebase for SQLite (single-node, zero-ops) and Postgres (multi-worker).
@@ -22,6 +34,10 @@ on top of Pydantic AI.
   of Python.
 
 **Non-goals (at least for v1)**
+- Any first-party frontend. Element Web is used only as a manual smoke-test client during development.
+- Simplified Sliding Sync (MSC4186) and Element X support.
+- End-to-end encryption (see D4; revisit in Phase 4).
+- Password login and open registration (GitLab SSO only).
 - Open federation with the public Matrix network at scale (it should work, but
   the default is an allowlist).
 - Spaces hierarchy, threads aggregation, push gateways, 3PID (email/phone)
@@ -32,6 +48,9 @@ on top of Pydantic AI.
 ---
 
 ## 2. The main architectural constraint: mounting vs. Matrix URL rules
+
+> **Decided (D1):** the host app lets us register root paths, so `install()` is the
+> supported mode.
 
 Matrix fixes some paths at the root of the server name:
 
@@ -92,7 +111,8 @@ src/fast_chat_server/
       sync.py              # /sync (long-poll), later: simplified sliding sync
       rooms.py             # createRoom, join, invite, leave, kick, ban, state, send, messages, context
       profile.py, presence.py, typing.py, receipts.py, account_data.py
-      keys.py              # E2EE relay: device keys, OTKs, claim, query, changes, backup (v2)
+      keys.py              # E2EE relay (deferred, see D4)
+      sso.py               # m.login.sso redirect, m.login.token
       to_device.py, devices.py, directory.py, user_directory.py, capabilities.py, versions.py
     federation/            # /_matrix/federation/v1, v2
       transactions.py      # PUT /send/{txnId}
@@ -101,6 +121,8 @@ src/fast_chat_server/
       backfill.py          # backfill, get_missing_events, state, state_ids, event
     keys.py                # /_matrix/key/v2/server, /query (notary, optional)
     media.py               # authenticated media (client v1 + federation v1)
+    appservice.py          # Application Service API (/_matrix/app/v1 push to other teams' backends)
+    fcs/                   # /_fcs/v1 extension API: agents, sso callback, directory, webhooks, admin, docs
     well_known.py
 
   core/                    # protocol logic, no HTTP and no SQL
@@ -120,7 +142,7 @@ src/fast_chat_server/
     federation_sender.py   # per-destination outbound queues, retries, backoff
     federation_client.py   # signed httpx requests, server discovery, key fetching
     media_service.py
-    auth/                  # pluggable: Password, OIDC/SSO, HostApp (delegate to host auth)
+    auth/                  # AuthProvider interface; GitLab OIDC (v1), HostApp/password later
 
   storage/
     base.py                # repository protocols
@@ -230,20 +252,23 @@ Target spec version **v1.12+**, default room version **11**.
 - `/_matrix/client/versions`, `/.well-known/*`, `/_matrix/key/v2/server`.
 
 ### Phase 1: A usable single server (3–4 weeks)
-- Register/login (`m.login.password`), access + refresh tokens, devices, whoami, logout.
-- Pluggable auth: **OIDC** (via the spec's OAuth 2.0 auth / MSC3861 direction, or
-  `m.login.sso` fallback) and a **HostAppAuthProvider** that trusts the host
-  FastAPI app's existing auth (the key enterprise feature).
+- **GitLab SSO login** (section 8): `m.login.sso` → GitLab OIDC → `m.login.token`;
+  users created on first login; access + refresh tokens, devices, whoami, logout.
+  Auth stays behind an `AuthProvider` interface, so a `HostAppAuthProvider` can
+  come later.
 - createRoom, join/leave/invite/kick/ban, state, send, redact, `/messages`,
   `/context`, `/event`, room aliases, profile, typing, read receipts, account data.
 - Event pipeline + auth rules for room version 10/11 (no state res yet. A single
   server always has a linear history).
 - `/sync` v3 with long-polling, filters (basic), lazy-loading members.
 - Media upload/download/thumbnail (authenticated media endpoints).
-- E2EE **relay** endpoints: keys upload/query/claim/changes, to-device, cross-signing,
-  key backup. The server never decrypts; this is needed so Element works with
-  encrypted rooms.
-- **Milestone:** Element Web works end to end on one server with SQLite.
+- To-device messaging (generic; frontends can use it for signalling).
+- Encryption policy: `encryption: disabled` rejects `m.room.encryption` state
+  events with `M_FORBIDDEN`, so no room can become encrypted by accident (D4).
+- CORS allowlist, OpenAPI for all endpoints, `/_fcs/v1` extension API (section 9).
+- **Milestone:** scripted end-to-end tests with `matrix-js-sdk` (TypeScript) and
+  `matrix-nio` (Python) pass on SQLite. A reference "minimal client" example
+  exists for frontend teams. Element Web logs in and chats as a manual smoke test.
 
 ### Phase 2: Federation (4–6 weeks, the hardest part)
 - Server discovery (well-known, SRV, port 8448 rules), signed request auth
@@ -267,8 +292,11 @@ See section 7.
 ### Phase 4: Hardening and scale (ongoing)
 - Redis backend, multi-worker Postgres deployments, metrics (Prometheus), OpenTelemetry.
 - Admin API (`/_fcs/admin/v1`: users, rooms, media quarantine, federation status).
-- **Simplified Sliding Sync** (MSC4186). This is required by Element X mobile
-  clients, so it should be on the roadmap if mobile matters.
+- *Deferred unless a frontend team needs it:* Simplified Sliding Sync (MSC4186),
+  E2EE relay endpoints (keys upload/query/claim, cross-signing, key backup) and
+  E2EE-capable agents.
+- GitLab user lifecycle sync: deactivate users who are blocked in GitLab, and
+  map GitLab group changes to room membership (via the GitLab API).
 - Retention policies, data export (compliance matters in enterprises), room
   upgrades, push rules + a push gateway integration.
 
@@ -292,10 +320,16 @@ See section 7.
 - Agents are triggered by events from the event pipeline (in-process, no HTTP
   round trip), and they act through a narrow `RoomHandle` API that writes through
   the same pipeline.
-- **E2EE caveat:** agents can't read encrypted rooms unless they run a crypto
-  client (Olm/Megolm, e.g. via `vodozemac` Python bindings). v1: agents decline
-  invites to encrypted rooms (or the admin creates agent rooms unencrypted). v2:
-  optional E2EE-capable agent devices.
+- **Encryption:** rooms are unencrypted by policy (D4), so agents can read every
+  room they are in. If E2EE is enabled later, agents would need their own crypto
+  client (e.g. `vodozemac` bindings); until then they decline invites to
+  encrypted rooms that arrive over federation.
+- **Agents for frontend teams:** `GET /_fcs/v1/agents` lists agents (user id,
+  description, triggers, commands) so frontends can show an agent picker, and
+  agent replies carry an `fcs.agent` content field (run id, model, status:
+  `streaming|done|awaiting_approval|error`) so a UI can render them differently.
+  Approval prompts are sent as a custom `fcs.agent.approval_request` event plus a
+  plain-text fallback, so custom UIs can show real buttons.
 
 ### 7.2 Developer interface (target API)
 
@@ -382,7 +416,85 @@ Design notes:
 
 ---
 
-## 8. Configuration (pydantic-settings)
+## 8. Authentication: GitLab SSO
+
+GitLab is an OpenID Connect provider (`https://gitlab.corp.example` is the issuer,
+discovery at `/.well-known/openid-configuration`). We register one GitLab
+"Application" per department server (scopes: `openid profile email`, optionally
+`read_api` for group sync).
+
+**Login flow (standard Matrix SSO, which every Matrix SDK supports):**
+1. Frontend calls `GET /_matrix/client/v3/login` → `{"flows":[{"type":"m.login.sso","identity_providers":[{"id":"gitlab","name":"GitLab"}]},{"type":"m.login.token"}]}`.
+2. Frontend redirects the browser to
+   `/_matrix/client/v3/login/sso/redirect/gitlab?redirectUrl=<frontend callback>`.
+3. Server checks `redirectUrl` against an **allowlist** (per frontend team) to prevent
+   token leakage via open redirects, then starts OIDC Authorization Code + PKCE
+   with GitLab (state and nonce kept in the bus with a TTL).
+4. GitLab redirects to our callback (`/_fcs/v1/sso/callback`). We validate the ID
+   token (authlib, JWKS cached), then map the user:
+   - `localpart` ← GitLab `nickname` (username), normalized to Matrix rules
+     (lowercase, allowed characters only). A `user_external_ids(provider, subject)` table
+     keyed on GitLab's immutable `sub`, so a username change in GitLab doesn't create a new account.
+   - display name ← `name`, email ← `email` (stored as a 3PID for directory search).
+   - groups ← `groups_direct` (ID token) or `groups` (userinfo).
+5. Server issues a short-lived (2 min), single-use `loginToken` and redirects to
+   `redirectUrl?loginToken=...`; the frontend calls `POST /login` with
+   `m.login.token` and receives access + refresh tokens.
+
+**Policy hooks driven by GitLab groups (config):**
+- `allowed_groups`: who may log in to this department's server at all.
+- `admin_groups`: server admins (admin API).
+- `auto_join`: `{"eng/platform": ["#platform:eng.corp.example"]}` joins users to rooms on login.
+- `agent_access`: which groups may invoke which agents.
+
+**Not in v1:** password login, open registration, the Matrix OAuth 2.0 API
+(MSC3861, "next-gen auth"). The `AuthProvider` interface keeps those possible later.
+Service/bot accounts for other teams' backends use the Application Service API
+(section 9) or admin-issued long-lived tokens.
+
+---
+
+## 9. Supporting frontend teams
+
+Since we ship no UI (D2), the API itself is the product.
+
+**Contract**
+- **Standard Matrix Client-Server API** is the primary interface. Frontend teams use
+  existing SDKs and don't learn a custom protocol:
+  `matrix-js-sdk` (web/React), `matrix-nio` / `mautrix-python` (Python),
+  `matrix-rust-sdk` (only its non-sliding-sync APIs). We document which endpoints
+  are implemented in a generated **compatibility matrix**.
+- **`/_fcs/v1` extension API** for things Matrix doesn't cover, all with
+  Pydantic models and OpenAPI docs: agent catalogue, server info and capabilities,
+  GitLab-group-backed user directory, a simple webhook-to-room endpoint, admin.
+  These are versioned, and breaking changes need a new version.
+- **Custom event types** are first-class: frontends can send
+  `com.corp.<team>.*` message and state events. The server stores and syncs them
+  without needing to understand them. We document the naming convention and size limits.
+- **OpenAPI:** FastAPI generates docs for everything, Matrix endpoints included
+  (with Matrix error schemas), served at `/_fcs/docs` (toggle in config).
+
+**Operational features for frontends**
+- CORS: per-origin allowlist (Matrix normally uses `*`; we allow narrowing it).
+- SSO `redirectUrl` allowlist per frontend (section 8).
+- Rate limits that are documented and returned with `M_LIMIT_EXCEEDED` + `retry_after_ms`.
+- Refresh tokens on by default, with configurable access-token lifetime.
+- **Application Service API** (`/_matrix/app/v1`, registration YAML): lets other
+  teams' *backends* (bridges, notification bots, CI integrations) own a user
+  namespace and receive pushed events. This is the standard Matrix way and
+  reuses the agent namespace machinery.
+
+**Deliverables for frontend teams**
+- `docs/frontend-guide.md`: login with GitLab, sync loop, sending, pagination,
+  agents, custom events, error handling.
+- `examples/minimal-web-client/` (TypeScript + matrix-js-sdk, about 200 lines) and
+  `examples/python-bot/` (matrix-nio), both run in CI against the server.
+- A `docker compose` dev stack (server + Postgres + Dragonfly + a mock OIDC
+  provider) so frontend teams can develop without real GitLab access.
+
+---
+
+## 10. Configuration (pydantic-settings)
 
 ```env
 FCS_SERVER_NAME=eng.corp.example
@@ -392,8 +504,15 @@ FCS_REDIS_URL=redis://dragonfly:6379/0               # optional
 FCS_SIGNING_KEY_PATH=/secrets/signing.key
 FCS_FEDERATION__MODE=allowlist                        # allowlist | open | disabled
 FCS_FEDERATION__ALLOWLIST=["sales.corp.example","hr.corp.example"]
-FCS_REGISTRATION__ENABLED=false
-FCS_AUTH__PROVIDER=oidc                               # password | oidc | host
+FCS_ENCRYPTION=disabled                               # disabled | allowed (D4)
+FCS_CORS__ALLOW_ORIGINS=["https://chat-ui.corp.example"]
+FCS_AUTH__PROVIDER=gitlab
+FCS_AUTH__GITLAB__ISSUER=https://gitlab.corp.example
+FCS_AUTH__GITLAB__CLIENT_ID=...
+FCS_AUTH__GITLAB__CLIENT_SECRET_FILE=/secrets/gitlab_client_secret
+FCS_AUTH__GITLAB__ALLOWED_GROUPS=["eng"]
+FCS_AUTH__GITLAB__ADMIN_GROUPS=["eng/chat-admins"]
+FCS_AUTH__SSO_REDIRECT_ALLOWLIST=["https://chat-ui.corp.example/*"]
 FCS_MEDIA__STORE=file                                 # file | s3
 FCS_MEDIA__MAX_UPLOAD_MB=50
 ```
@@ -403,7 +522,7 @@ mounting into a host app.
 
 ---
 
-## 9. Key dependencies
+## 11. Key dependencies
 
 | Concern | Choice |
 |---|---|
@@ -412,41 +531,45 @@ mounting into a host app.
 | DB | SQLAlchemy 2.0 async, Alembic, aiosqlite, asyncpg |
 | Cache/bus | redis (`redis.asyncio`), works with Dragonfly |
 | Crypto | `signedjson` + `canonicaljson` (matrix.org libs) or `pynacl` directly |
+| GitLab SSO (OIDC) | authlib (+ httpx client), joserfc for JWT validation |
 | HTTP client (federation) | httpx (HTTP/2), with custom resolver for `.well-known`/SRV |
 | DNS SRV | dnspython |
 | Agents | pydantic-ai (`pydantic-ai-slim` + chosen provider extras) |
 | Media | Pillow (thumbnails), aiofiles; aioboto3 optional |
 | Tooling | uv, ruff, mypy/pyright, pytest + pytest-asyncio, hypothesis, testcontainers |
 
-Extras: `fast-chat-server[postgres]`, `[redis]`, `[agents]`, `[s3]`, `[oidc]`, `[all]`.
+Extras: `fast-chat-server[postgres]`, `[redis]`, `[agents]`, `[s3]`, `[all]`.
+(authlib is a core dependency because GitLab SSO is the only login method.)
 
 ---
 
-## 10. Risks and open questions
+## 12. Risks and open questions
 
+**Open**
 1. **State resolution and federation correctness.** This is where homeservers go
    wrong. Mitigate by isolating it in `core`, using spec vectors, Complement, and
    (optionally) differential testing against Synapse in CI.
-2. **Root-path requirement for federation** (section 2). Confirm host apps can let us
-   register `/.well-known/matrix/*` and `/_matrix/federation/*` at root, or that a
-   reverse proxy will route them.
-3. **Element X needs Sliding Sync.** Decide whether mobile support is in v1 scope.
-4. **Auth integration.** What does the host app use today (OIDC/Entra ID, Okta,
-   session cookies)? This decides whether `HostAppAuthProvider` or OIDC comes first.
-5. **E2EE and agents.** Is unencrypted-by-default for internal rooms acceptable
-   under company policy? If not, E2EE-capable agents move up the roadmap.
-6. **Package name.** `fastchat` is taken on PyPI (LMSYS). Proposed distribution
-   name: `fast-chat-server`, import name `fast_chat_server`.
-7. **Data retention/compliance** (legal hold, export) is often a hard enterprise
-   requirement. Confirm before Phase 4.
+2. **One GitLab for all departments?** If every department server uses the same
+   GitLab, user IDs differ only by server (`@alice:eng...` vs. `@alice:sales...`).
+   We need a rule for which server a person's account lives on (proposal: their
+   primary GitLab group decides, and `allowed_groups` enforces it).
+3. **GitLab group claims.** Confirm the company's GitLab version puts `groups_direct`
+   in the ID token, or plan on a userinfo call (or the GitLab API) at login.
+4. **Frontend teams' SDK choice.** If a team picks `matrix-rust-sdk` (or anything
+   that needs Sliding Sync), D2 needs to be revisited early.
+5. **Data retention/compliance** (legal hold, export). Confirm requirements before Phase 4.
+
+**Resolved:** root paths (D1), Element X / Sliding Sync (D2), identity provider (D3),
+encryption (D4), package name (D5).
 
 ---
 
-## 11. Suggested first milestones (concrete)
+## 13. Suggested first milestones (concrete)
 
 1. Repo scaffolding (uv, ruff, pytest, CI matrix SQLite × Postgres × {no redis, redis}).
 2. `core/canonical_json`, `signing`, `hashing`, `redaction` with spec vectors.
 3. Storage models + first Alembic migration; `MatrixServer.install()` with
    `/versions`, `/.well-known`, `/key/v2/server`.
-4. Register/login/whoami + createRoom/send/sync. Log in with Element Web.
+4. GitLab SSO login (tested against a mock OIDC provider) + whoami + createRoom/send/sync;
+   a `matrix-js-sdk` script logs in and chats in CI.
 5. `agents` MVP: an echo-style agent with `TestModel`, mention trigger, threaded reply.
