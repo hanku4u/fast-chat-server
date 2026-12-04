@@ -10,6 +10,7 @@ receipt EDUs are best effort and kept in memory only.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from collections import defaultdict, deque
@@ -50,6 +51,8 @@ class OutboundSender:
         self._txn_counter = int(time.time() * 1000)
         self._running = False
         self._tasks: set[asyncio.Task[None]] = set()
+        self._backing_off: set[str] = set()
+        self._pokes: dict[str, asyncio.Event] = {}
 
     def _spawn(self, coro: Any) -> None:
         task = asyncio.create_task(coro)
@@ -83,10 +86,19 @@ class OutboundSender:
                 continue
             busy = [d for d, e in self._wakeups.items() if e.is_set()]
             busy += [d for d in self._edus if self._edus[d]]
+            busy = [d for d in busy if d not in self._backing_off]  # unreachable: not "busy"
             if not busy:
                 return
             await asyncio.sleep(0.01)
         raise TimeoutError("federation sender still busy")
+
+    def retry_now(self, destination: str) -> None:
+        """Stop backing off from ``destination`` (it just contacted us, so it's up)."""
+        if destination not in self._backing_off:
+            return
+        self._backing_off.discard(destination)
+        self._pokes.setdefault(destination, asyncio.Event()).set()
+        self._ensure_worker(destination)
 
     # --- destinations ------------------------------------------------------------------
 
@@ -211,8 +223,11 @@ class OutboundSender:
                 await self._register(destination, 0)
                 continue
             delay = (state.retry_after_ts - now_ms()) / 1000
-            if delay > 0:
-                await asyncio.sleep(delay)
+            poke = self._pokes.setdefault(destination, asyncio.Event())
+            if delay > 0 and not poke.is_set():
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(poke.wait(), delay)
+            poke.clear()
             pdus, last = await self._pending_pdus(destination, state.last_stream)
             edus: list[dict[str, Any]] = []
             while self._edus[destination] and len(edus) < MAX_EDUS:
@@ -240,12 +255,14 @@ class OutboundSender:
                     settings.retry_initial_seconds * 2 ** (failures - 1), settings.retry_max_seconds
                 )
                 logger.warning(
-                    "sending to %s failed (%s); retry in %.0fs", destination, exc, backoff
+                    "sending to %s failed (%s); retry in %.1fs", destination, exc, backoff
                 )
+                self._backing_off.add(destination)
                 await self._record(
                     destination, failures=failures, retry_after=now_ms() + int(backoff * 1000)
                 )
                 continue
+            self._backing_off.discard(destination)
             await self._record(destination, last=last, failures=0, retry_after=0)
 
     async def _record(

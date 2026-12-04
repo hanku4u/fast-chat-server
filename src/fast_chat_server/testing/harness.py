@@ -175,6 +175,9 @@ class FederationNetwork:
 
     def heal(self, server_name: str) -> None:
         self.transport.unreachable.discard(server_name)
+        for hs in self.servers:
+            if hs.server.started:
+                hs.server.federation.outbound.retry_now(server_name)
 
     async def settle(self, timeout: float = 10.0) -> None:
         """Wait until no server has federation or agent work in flight."""

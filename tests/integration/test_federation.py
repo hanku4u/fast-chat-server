@@ -192,3 +192,60 @@ async def test_ban_is_enforced_on_both_servers(servers: Any) -> None:
     with pytest.raises(AssertionError) as info:
         await carol.send(room, "can I still talk?")
     assert getattr(info.value, "status", None) == 403
+
+
+@pytest.mark.parametrize("trusted", [False, True])
+async def test_agent_and_remote_users(tmp_path: Any, trusted: bool) -> None:
+    pytest.importorskip("pydantic_ai")
+    from pydantic_ai.messages import ModelResponse, TextPart
+    from pydantic_ai.models.function import FunctionModel
+
+    from fast_chat_server.agents import MatrixAgent
+
+    bot = MatrixAgent(
+        localpart="helper",
+        model=FunctionModel(lambda messages, info: ModelResponse(parts=[TextPart("on it")])),
+        trust_remote_users=trusted,
+    )
+    net = FederationNetwork()
+    eng = net.homeserver(ENG, database_url=f"sqlite+aiosqlite:///{tmp_path}/e.db", agents=[bot])
+    sales = net.homeserver(
+        SALES,
+        database_url=f"sqlite+aiosqlite:///{tmp_path}/s.db",
+        auth={"gitlab": {"allowed_groups": ["sales"]}},
+    )
+    async with eng, sales:
+        alice, carol, room = await joined_pair(net, eng, sales, name="Help")
+        await alice.post(f"/v3/rooms/{room}/invite", {"user_id": f"@helper:{ENG}"})
+        await net.settle()
+        await carol.send(room, "helper, can you look at ticket 7?")
+        await net.settle()
+        replies = [s for s, _ in await texts(carol, room) if s == f"@helper:{ENG}"]
+        assert len(replies) == (1 if trusted else 0)
+
+
+async def test_queued_events_survive_a_restart(tmp_path: Any) -> None:
+    from fast_chat_server.core.signing import SigningKey
+
+    key = SigningKey.generate("k1").to_line()
+    eng_db = f"sqlite+aiosqlite:///{tmp_path}/eng.db"
+    net = FederationNetwork()
+    sales = net.homeserver(
+        SALES,
+        database_url=f"sqlite+aiosqlite:///{tmp_path}/s.db",
+        auth={"gitlab": {"allowed_groups": ["sales"]}},
+    )
+    first = net.homeserver(ENG, database_url=eng_db, signing_key=key)
+    async with sales:
+        async with first:
+            alice, carol, room = await joined_pair(net, first, sales, name="Durable")
+            net.partition(SALES)
+            await alice.send(room, "queued while sales was down")
+            await net.settle()
+        # eng restarts with the same database; sales comes back afterwards.
+        net.servers.remove(first)
+        second = net.homeserver(ENG, database_url=eng_db, signing_key=key)
+        async with second:
+            net.heal(SALES)
+            await net.settle()
+            assert (alice.user_id, "queued while sales was down") in await texts(carol, room)

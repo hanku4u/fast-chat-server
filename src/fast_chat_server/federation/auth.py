@@ -74,6 +74,7 @@ async def federation_origin(request: Request, server: Server) -> str:
         except SignatureError as exc:
             last_error = str(exc)
             continue
+        server.federation.outbound.retry_now(origin)
         return origin
     raise MatrixError(401, ErrCode.UNAUTHORIZED, f"Federation auth failed: {last_error}")
 
