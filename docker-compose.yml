@@ -2,6 +2,9 @@
 # and a mock GitLab (sign in as alice, bob, carol or admin; no passwords).
 #
 #   docker compose up --build
+#   (behind a TLS-inspecting proxy, build first, see Dockerfile:
+#    docker build --secret id=ca_bundle,src=ca.crt -t fast-chat-server:dev .
+#    docker compose up --no-build)
 #   homeserver: http://localhost:8008     mock GitLab: http://localhost:9000
 #
 # Your Vue dev server must run on http://localhost:5173 (the allowed SSO redirect);
@@ -9,6 +12,7 @@
 services:
   homeserver:
     build: .
+    image: fast-chat-server:dev
     ports: ["8008:8008"]
     environment:
       FCS_SERVER_NAME: localhost
@@ -29,9 +33,10 @@ services:
       postgres: { condition: service_healthy }
       dragonfly: { condition: service_started }
       mock-gitlab: { condition: service_started }
+    restart: on-failure
 
   mock-gitlab:
-    build: .
+    image: fast-chat-server:dev  # built by the homeserver service
     command: ["fcs", "mock-oidc", "--host", "0.0.0.0", "--port", "9000",
               "--issuer", "http://mock-gitlab:9000", "--browser-url", "http://localhost:9000"]
     ports: ["9000:9000"]
