@@ -59,7 +59,29 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print("SQLite supports a single worker; use Postgres for --workers > 1", file=sys.stderr)
         return 1
     server = MatrixServer(settings)
-    uvicorn.run(server.asgi_app, host=args.host, port=args.port, proxy_headers=True)
+    # Long-polling /sync requests would otherwise hold up shutdown for up to their timeout.
+    uvicorn.run(
+        server.asgi_app,
+        host=args.host,
+        port=args.port,
+        proxy_headers=True,
+        timeout_graceful_shutdown=5,
+    )
+    return 0
+
+
+def _cmd_mock_oidc(args: argparse.Namespace) -> int:
+    try:
+        import uvicorn
+    except ImportError:
+        print("uvicorn is required: pip install 'fast-chat-server[server]'", file=sys.stderr)
+        return 1
+    from fast_chat_server.testing.mock_oidc import create_mock_oidc_app
+
+    issuer = args.issuer or f"http://{args.host}:{args.port}"
+    app = create_mock_oidc_app(issuer, client_id=args.client_id, client_secret=args.client_secret)
+    print(f"mock GitLab OIDC issuer: {issuer} (client_id={args.client_id})", file=sys.stderr)
+    uvicorn.run(app, host=args.host, port=args.port)
     return 0
 
 
@@ -79,6 +101,14 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--port", type=int, default=8008)
     run.add_argument("--workers", type=int, default=1, help=argparse.SUPPRESS)
     run.set_defaults(func=_cmd_run)
+
+    mock = sub.add_parser("mock-oidc", help="run a fake GitLab OIDC provider (development only)")
+    mock.add_argument("--host", default="127.0.0.1")
+    mock.add_argument("--port", type=int, default=9000)
+    mock.add_argument("--issuer", help="defaults to http://<host>:<port>")
+    mock.add_argument("--client-id", default="fcs")
+    mock.add_argument("--client-secret", default="secret")
+    mock.set_defaults(func=_cmd_mock_oidc)
 
     args = parser.parse_args(argv)
     result: int = args.func(args)
