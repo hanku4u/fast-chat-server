@@ -13,10 +13,10 @@ and frontend teams build their own clients with `matrix-js-sdk`.
 
 See [`docs/PLAN.md`](docs/PLAN.md) for the design, decisions and roadmap.
 
-> **Status: first prototype.** A single server works end to end with
-> `matrix-js-sdk`: SSO login, rooms, messages, sync, media and agents.
-> **Federation (Phase 2) is not implemented yet**, so servers can't talk to each
-> other. Frontend teams should start with
+> **Status: prototype.** Servers work end to end with `matrix-js-sdk`: SSO login,
+> rooms, messages, sync, media and agents. Department servers federate with each
+> other: invites, joins, messages, state and typing cross servers, and conflicting
+> changes are settled with state resolution v2. Frontend teams should start with
 > [`docs/frontend-guide.md`](docs/frontend-guide.md) and the Vue example in
 > [`examples/vue-client`](examples/vue-client).
 
@@ -158,12 +158,43 @@ See `src/fast_chat_server/settings.py` for the full list.
 | `signing_key_path` / `signing_key` | ephemeral key, with a warning | always set this in production |
 | `federation.mode` | `allowlist` | `allowlist`, `open` or `disabled` |
 | `federation.allowlist` | `[]` | other department servers |
+| `federation.servers` | `{}` | static routes, server name → base URL (skips discovery) |
+| `federation.public_host` | `<server_name>:443` | served as `m.server` in `/.well-known/matrix/server` |
 | `cors.allow_origins` | `["*"]` | narrow this to your frontends' origins |
 | `encryption` | `disabled` | no end-to-end encrypted rooms in v1 |
 
+## Federation between departments
+
+Each department runs its own server. With `federation.mode="allowlist"` (the
+default) a server only talks to the servers in `federation.allowlist`:
+
+```python
+Settings(
+    server_name="eng.corp.example",
+    federation={
+        "allowlist": ["sales.corp.example", "hr.corp.example"],
+        # Optional: skip discovery for servers you know the address of.
+        "servers": {"sales.corp.example": "https://matrix.sales.corp.example"},
+    },
+)
+```
+
+Other servers are found through `federation.servers`, then
+`https://<name>/.well-known/matrix/server`, then `https://<name>:8448`. Users
+invite and join across servers with the normal client API (`#room:sales.corp.example`
+aliases work too). Events to a server that is down are kept and delivered, in
+order, once it is back, even across restarts.
+
+`fast_chat_server.testing.harness.FederationNetwork` runs several servers in one
+process for tests, including partitions between them (see
+`tests/integration/test_federation.py`).
+
 ## Known limitations of the prototype
 
-- No federation yet (Phase 2): rooms are local to one server.
+- Federation: after joining a room on another server you see messages from your
+  join onwards (no backfill of older history into `/messages`). No notary key
+  servers, no SRV lookups, no presence, to-device or device-list EDUs. Rooms of
+  versions 1 and 2 can't be joined over federation.
 - History visibility is always treated as `shared`. Presence is always offline.
   Push rules are a stub. Thumbnails return the original image. No to-device
   messages, lazy-loading of members, or end-to-end encryption.

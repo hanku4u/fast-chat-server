@@ -22,7 +22,10 @@ on top of Pydantic AI.
 
 | # | Call | Why |
 |---|---|---|
-| J1 | Phase 2 (federation) skipped; Phase 3 (agents) built on Phase 1 | A usable single server with agents is a more useful first prototype than federation without them. |
+| J1 | Phase 3 (agents) was built before Phase 2 (federation); Phase 2 followed on a branch built on Phase 3 | A usable single server with agents first, then federation. |
+| J9 | State groups are stored as deltas with a full snapshot every 50 | Small storage, short lookups, no external state store. |
+| J10 | A server is retried immediately when it contacts us; otherwise exponential backoff (5 s doubling to 1 h) | Fast recovery after a department server restarts. |
+| J11 | SQLite tests use temporary files, not `:memory:` | In-memory SQLite shares one connection, so background tasks could disturb open transactions. |
 | J2 | Room versions 10 and 11 can be created; 1–11 are understood | v11 is the current default everywhere. |
 | J3 | Agents answer in a thread in group rooms and inline in direct chats (`reply_mode="auto"`) | Keeps busy rooms readable. Set `reply_mode` per agent to change it. |
 | J4 | Tool approval needs power level 50 by default; the requester can always deny | Moderators approve risky actions; nobody can be forced into one. |
@@ -295,7 +298,16 @@ push rules and `matrix-nio` tests. The Vue example client is in `examples/vue-cl
   `matrix-nio` (Python) pass on SQLite. A reference "minimal client" example
   exists for frontend teams. Element Web logs in and chats as a manual smoke test.
 
-### Phase 2: Federation (4–6 weeks, the hardest part)
+### Phase 2: Federation (4–6 weeks, the hardest part) ✅ prototype done (2026-12-04, branch `claude/phase-2-federation`)
+Done: discovery (config, well-known, :8448), X-Matrix signing, key fetching and
+caching, inbound PDU checks with soft failure, missing events and state,
+state resolution v2 with state groups, durable per-destination sender, join,
+leave, invite and reject handshakes, directory and profile queries, typing and
+receipt EDUs. Tested with two in-process servers (SQLite and Postgres),
+partitions, restarts, and two real processes over HTTP. Not yet: client-side
+backfill, notary keys, SRV, presence/to-device/device-list EDUs, mTLS,
+per-server rate limits, Complement.
+
 - Server discovery (well-known, SRV, port 8448 rules), signed request auth
   (`X-Matrix` header), key fetching + caching + optional notary.
 - Inbound `/send` transactions: PDU validation (signatures, hashes, auth against
@@ -316,8 +328,8 @@ See section 7. Done: `MatrixAgent`, triggers, history, reply modes, tools with
 `AgentContext`, approvals by reaction or reply (persisted), run records with
 usage, rate limits, and the agent catalogue. Not yet: streaming replies
 (`m.replace` edits), the `on.history(...)` options, an admin view of runs, and
-cross-worker job ordering. Phase 2 was skipped for this prototype. Phases 0, 1
-and 3 are on stacked branches, each built on the previous one.
+cross-worker job ordering. Phases 0, 1, 3 and 2 are on stacked branches, in that order, each built on
+the previous one.
 
 ### Phase 4: Hardening and scale (ongoing)
 - Redis backend, multi-worker Postgres deployments, metrics (Prometheus), OpenTelemetry.

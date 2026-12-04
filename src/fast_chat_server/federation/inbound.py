@@ -26,13 +26,14 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import select
 
 from fast_chat_server.core.auth_rules import AuthError, auth_types_for_event, check_auth_rules
+from fast_chat_server.core.canonical_json import encode_canonical_json
 from fast_chat_server.core.hashing import compute_event_id
 from fast_chat_server.core.ids import UserID
 from fast_chat_server.core.room_versions import RoomVersion, get_room_version
 from fast_chat_server.core.signing import SignatureError
 from fast_chat_server.core.state_res import StateIds
 from fast_chat_server.federation.client import FederationError, q
-from fast_chat_server.services.events import load_event_json
+from fast_chat_server.services.events import MAX_EVENT_BYTES, load_event_json
 from fast_chat_server.services.state import state_after
 from fast_chat_server.storage.models import Event, Room
 
@@ -71,6 +72,11 @@ def parse_pdu(pdu: Any, version: RoomVersion) -> dict[str, Any]:
         raise PduError("prev_events/auth_events must be event IDs")
     if not isinstance(pdu["content"], dict):
         raise PduError("content must be an object")
+    if (
+        len(encode_canonical_json({k: v for k, v in pdu.items() if k != "event_id"}))
+        > MAX_EVENT_BYTES
+    ):
+        raise PduError("event is too large")
     event = {k: v for k, v in pdu.items() if k != "event_id"}
     event["event_id"] = compute_event_id(event, version)
     return event
