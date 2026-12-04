@@ -18,6 +18,19 @@ on top of Pydantic AI.
 | D7 | GitLab groups in the ID token? | **Yes** (`groups_direct`) | No extra GitLab API call at login. Subgroup membership comes through the userinfo call only if access groups need inheritance (config flag). |
 | D8 | Frontend stack | **Vue.js + `matrix-js-sdk`** | `/sync` v3 is enough (D2 holds). The example client is a Vue 3 + Vite app using `matrix-js-sdk`. |
 
+### Judgement calls made for the first prototype (to review)
+
+| # | Call | Why |
+|---|---|---|
+| J1 | Phase 2 (federation) skipped; Phase 3 (agents) built on Phase 1 | A usable single server with agents is a more useful first prototype than federation without them. |
+| J2 | Room versions 10 and 11 can be created; 1–11 are understood | v11 is the current default everywhere. |
+| J3 | Agents answer in a thread in group rooms and inline in direct chats (`reply_mode="auto"`) | Keeps busy rooms readable. Set `reply_mode` per agent to change it. |
+| J4 | Tool approval needs power level 50 by default; the requester can always deny | Moderators approve risky actions; nobody can be forced into one. |
+| J5 | Agents only answer users of their own server unless `trust_remote_users=True` | Safe default for when federation arrives. |
+| J6 | Agent replies carry an `fcs.agent` content field; approvals carry `fcs.agent.approval_request` | Lets frontends style agent messages and draw approve/deny buttons. |
+| J7 | Unauthenticated media downloads are off by default | The spec deprecates them; `matrix-js-sdk` uses authenticated media. |
+| J8 | A refresh token reused after rotation revokes the whole device | Standard defence against stolen refresh tokens. |
+
 ---
 
 ## 1. Goals and non-goals
@@ -256,7 +269,14 @@ Target spec version **v1.12+**, default room version **11**.
   ID validation. Test against spec examples.
 - `/_matrix/client/versions`, `/.well-known/*`, `/_matrix/key/v2/server`.
 
-### Phase 1: A usable single server (3–4 weeks)
+### Phase 1: A usable single server (3–4 weeks) ✅ prototype done (2026-12-04, branch `claude/phase-1-client-api`)
+Done: SSO login, tokens and refresh, devices, rooms, membership, state, send,
+redact, `/messages`, `/context`, aliases, profile, typing, receipts, account data,
+filters, `/sync` with long-polling, authenticated media, `/_fcs/v1`, encryption
+policy, and a `matrix-js-sdk` end-to-end test. Not yet: to-device messages,
+lazy-loading members, history visibility other than `shared`, real thumbnails,
+push rules, `matrix-nio` tests, and an example client.
+
 - **GitLab SSO login** (section 8): `m.login.sso` → GitLab OIDC → `m.login.token`;
   users created on first login; access + refresh tokens, devices, whoami, logout.
   Auth stays behind an `AuthProvider` interface, so a `HostAppAuthProvider` can
@@ -291,8 +311,13 @@ Target spec version **v1.12+**, default room version **11**.
 - **Milestone:** two instances (one SQLite, one Postgres) federate, and the
   relevant Complement tests pass.
 
-### Phase 3: Agents (2–3 weeks, can start in parallel with Phase 2)
-See section 7.
+### Phase 3: Agents (2–3 weeks, can start in parallel with Phase 2) ✅ MVP done (2026-12-04, branch `claude/phase-3-agents`)
+See section 7. Done: `MatrixAgent`, triggers, history, reply modes, tools with
+`AgentContext`, approvals by reaction or reply (persisted), run records with
+usage, rate limits, and the agent catalogue. Not yet: streaming replies
+(`m.replace` edits), the `on.history(...)` options, an admin view of runs, and
+cross-worker job ordering. Phase 2 was skipped for this prototype. Phases 0, 1
+and 3 are on stacked branches, each built on the previous one.
 
 ### Phase 4: Hardening and scale (ongoing)
 - Redis backend, multi-worker Postgres deployments, metrics (Prometheus), OpenTelemetry.
