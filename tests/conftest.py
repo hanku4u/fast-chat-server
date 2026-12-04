@@ -12,8 +12,8 @@ a matrix:
 from __future__ import annotations
 
 import os
-from pathlib import Path
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
 from sqlalchemy import text

@@ -130,10 +130,11 @@ class RoutingTransport(httpx.AsyncBaseTransport):
 
     def __init__(self) -> None:
         self.routes: dict[str, httpx.AsyncBaseTransport] = {}
+        self.unreachable: set[str] = set()
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         transport = self.routes.get(request.url.host)
-        if transport is None:
+        if transport is None or request.url.host in self.unreachable:
             raise httpx.ConnectError(f"no test server for {request.url.host}", request=request)
         return await transport.handle_async_request(request)
 
@@ -160,11 +161,20 @@ class FederationNetwork:
         self.servers: list[TestHomeserver] = []
 
     def homeserver(self, server_name: str, **kwargs: Any) -> TestHomeserver:
-        kwargs.setdefault("federation", {"mode": "open"})
+        kwargs.setdefault(
+            "federation", {"mode": "open", "retry_initial_seconds": 0.05, "retry_max_seconds": 0.2}
+        )
         hs = TestHomeserver(server_name=server_name, network=self, **kwargs)
         self.transport.routes[server_name] = httpx.ASGITransport(app=hs.app)
         self.servers.append(hs)
         return hs
+
+    def partition(self, server_name: str) -> None:
+        """Make ``server_name`` unreachable for other servers (it can still be used)."""
+        self.transport.unreachable.add(server_name)
+
+    def heal(self, server_name: str) -> None:
+        self.transport.unreachable.discard(server_name)
 
     async def settle(self, timeout: float = 10.0) -> None:
         """Wait until no server has federation or agent work in flight."""

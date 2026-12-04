@@ -118,10 +118,14 @@ def test_offtopic_pl() -> None:
     check(
         [
             ev("PA", ALICE, "m.room.power_levels", "", {"users": {ALICE: 100, BOB: 50}}),
-            ev("PB", BOB, "m.room.power_levels", "",
-               {"users": {ALICE: 100, BOB: 50, CHARLIE: 50}}),
-            ev("PC", CHARLIE, "m.room.power_levels", "",
-               {"users": {ALICE: 100, BOB: 50, CHARLIE: 0}}),
+            ev("PB", BOB, "m.room.power_levels", "", {"users": {ALICE: 100, BOB: 50, CHARLIE: 50}}),
+            ev(
+                "PC",
+                CHARLIE,
+                "m.room.power_levels",
+                "",
+                {"users": {ALICE: 100, BOB: 50, CHARLIE: 0}},
+            ),
         ],
         [["END", "PC", "PB", "PA", "START"], ["END", "PA"]],
         ["PC"],
@@ -180,8 +184,13 @@ def test_mainline_sort() -> None:
             ev("T1", ALICE, "m.room.topic", "", {}),
             ev("PA1", ALICE, "m.room.power_levels", "", {"users": {ALICE: 100, BOB: 50}}),
             ev("T2", ALICE, "m.room.topic", "", {}),
-            ev("PA2", ALICE, "m.room.power_levels", "",
-               {"users": {ALICE: 100, BOB: 50}, "events": {"m.room.power_levels": 100}}),
+            ev(
+                "PA2",
+                ALICE,
+                "m.room.power_levels",
+                "",
+                {"users": {ALICE: 100, BOB: 50}, "events": {"m.room.power_levels": 100}},
+            ),
             ev("PB", BOB, "m.room.power_levels", "", {"users": {ALICE: 100, BOB: 50}}),
             ev("T3", BOB, "m.room.topic", "", {}),
             {**ev("T4", ALICE, "m.room.topic", "", {}), "ts": 10_000},  # sent after T3
@@ -201,8 +210,11 @@ def test_trivial_cases() -> None:
 
 
 def test_auth_chain() -> None:
-    events = {"$a": {"auth_events": []}, "$b": {"auth_events": ["$a"]},
-              "$c": {"auth_events": ["$b", "$a"]}}
+    events = {
+        "$a": {"auth_events": []},
+        "$b": {"auth_events": ["$a"]},
+        "$c": {"auth_events": ["$b", "$a"]},
+    }
     assert auth_chain(["$c"], events) == {"$a", "$b"}
     with pytest.raises(LookupError):
         auth_chain(["$missing"], events)
