@@ -7,14 +7,18 @@ and frontend teams build their own clients with `matrix-js-sdk`.
 
 - **Storage:** SQLite (single process, zero ops) or Postgres (multiple workers).
 - **Optional Redis or Dragonfly** for shared caches and cross-worker notifications.
-- **Login:** GitLab SSO (planned for Phase 1).
-- **LLM agents** defined in Python on top of Pydantic AI (planned for Phase 3).
+- **Login:** GitLab SSO (OpenID Connect), limited to configured GitLab groups.
+- **LLM agents** defined in Python on top of Pydantic AI. They appear in rooms as
+  ordinary users.
 
 See [`docs/PLAN.md`](docs/PLAN.md) for the design, decisions and roadmap.
 
-> **Status: Phase 0 (foundations).** The protocol core (canonical JSON, signing,
-> hashing, redaction, identifiers), storage, the bus and the mountable app shell
-> are in place. Login, rooms, sync and federation are not implemented yet.
+> **Status: prototype.** Servers work end to end with `matrix-js-sdk`: SSO login,
+> rooms, messages, sync, media and agents. Department servers federate with each
+> other: invites, joins, messages, state and typing cross servers, and conflicting
+> changes are settled with state resolution v2. Frontend teams should start with
+> [`docs/frontend-guide.md`](docs/frontend-guide.md) and the Vue example in
+> [`examples/vue-client`](examples/vue-client).
 
 ## Mounting into an existing FastAPI app
 
@@ -28,8 +32,8 @@ matrix = MatrixServer(
     Settings(
         server_name="eng.corp.example",
         database_url="postgresql+asyncpg://fcs:secret@db/fcs",
-        signing_key_path="/secrets/signing.key",   # created on first start if missing
-        redis_url="redis://dragonfly:6379/0",       # optional
+        signing_key_path="/secrets/signing.key",  # created on first start if missing
+        redis_url="redis://dragonfly:6379/0",  # optional
     )
 )
 matrix.install(app, client_prefix="/chat")
@@ -41,6 +45,8 @@ matrix.install(app, client_prefix="/chat")
 |---|---|
 | `/.well-known/matrix/*` | discovery for clients and servers |
 | `/chat/_matrix/client/*` | Client-Server API (the prefix is up to you) |
+| `/chat/_matrix/media/*` | media upload and download |
+| `/chat/_fcs/v1/*` | extensions: SSO callback, server info, agent catalogue |
 | `/_matrix/key/*` | this server's signing keys |
 | `/_matrix/federation/*` | Server-Server API |
 
@@ -48,6 +54,81 @@ Matrix requires the well-known, key and federation paths at the domain root, so
 only the client API takes the prefix. The server starts and stops with the host
 app's lifespan. Matrix routes have their own error handlers and CORS settings, so
 the host app's middleware choices don't change the Matrix wire format.
+
+## Login with GitLab
+
+```python
+Settings(
+    ...,
+    auth={
+        "gitlab": {
+            "issuer": "https://gitlab.corp.example",
+            "client_id": "...",
+            "client_secret_file": "/secrets/gitlab-client-secret",
+            "allowed_groups": ["eng"],  # who may log in (subgroups included)
+            "admin_groups": ["eng/chat-admins"],
+        },
+        "sso_redirect_allowlist": ["https://chat.eng.corp.example/*"],
+    },
+)
+```
+
+Create the GitLab application with the scopes `openid profile email` and the
+redirect URI `https://<host>/chat/_fcs/v1/sso/callback`. Clients use the standard
+Matrix SSO flow (`m.login.sso`, then `m.login.token`). Membership in an allowed
+group is read from the ID token's `groups_direct` claim.
+
+## LLM agents
+
+Install `fast-chat-server[agents]`, then define agents next to your app:
+
+```python
+from pydantic_ai import RunContext
+from fast_chat_server.agents import AgentContext, MatrixAgent, on
+
+helpdesk = MatrixAgent(
+    localpart="helpdesk",  # becomes @helpdesk:eng.corp.example
+    display_name="Helpdesk",
+    model="anthropic:claude-sonnet-5-5",  # any Pydantic AI model
+    instructions="You are the IT helpdesk for Engineering. Be brief.",
+    triggers=[on.mention(), on.direct_message(), on.command("!ticket")],
+    deps_factory=lambda ctx: TicketService(),  # your own dependencies → ctx.deps.app
+)
+
+
+@helpdesk.tool
+async def ticket_status(ctx: RunContext[AgentContext[TicketService]], ticket_id: int) -> str:
+    """Look up a ticket's status."""
+    return await ctx.deps.app.status(ticket_id, asked_by=ctx.deps.sender)
+
+
+@helpdesk.tool(requires_approval=True)  # someone with power level ≥ 50 must approve
+async def close_ticket(ctx: RunContext[AgentContext[TicketService]], ticket_id: int) -> str:
+    """Close a ticket."""
+    return await ctx.deps.app.close(ticket_id)
+
+
+matrix.agents.register(helpdesk)  # before the app starts
+```
+
+- Invite the agent to a room, or start a direct chat with it. It joins on its own.
+- It answers when its trigger matches: a mention, any message in a direct chat, a
+  command prefix, every message (`on.message()`) or a custom event
+  (`on.event(type, predicate)`). In group rooms it replies in a thread.
+- The model sees the room's (or thread's) recent messages as conversation history,
+  with each person's name in front of their message.
+- `ctx.deps` is an `AgentContext`: `sender`, `event`, `room` (send messages, read
+  state and members), `run_id`, and `app`, your dependencies.
+- Tools marked `requires_approval=True` pause the run. The agent posts a notice and
+  resumes when someone with enough power reacts ✅ (or ❌ to deny), or replies
+  "approve" or "deny". The requester may always deny. Pending approvals are stored
+  in the database, so they survive restarts.
+- Every run is recorded in the `agent_runs` table, including token usage. Agent
+  messages carry an `fcs.agent` field (`run_id`, `status`, `model`) for frontends.
+  `GET /chat/_fcs/v1/agents` lists the agents with their triggers and tools.
+- Test agents without an LLM using Pydantic AI's `TestModel` or `FunctionModel`
+  and `fast_chat_server.testing.harness.TestHomeserver(agents=[...])`, as in
+  `tests/integration/test_agents.py`.
 
 ## Running standalone
 
@@ -77,8 +158,51 @@ See `src/fast_chat_server/settings.py` for the full list.
 | `signing_key_path` / `signing_key` | ephemeral key, with a warning | always set this in production |
 | `federation.mode` | `allowlist` | `allowlist`, `open` or `disabled` |
 | `federation.allowlist` | `[]` | other department servers |
+| `federation.servers` | `{}` | static routes, server name → base URL (skips discovery) |
+| `federation.public_host` | `<server_name>:443` | served as `m.server` in `/.well-known/matrix/server` |
 | `cors.allow_origins` | `["*"]` | narrow this to your frontends' origins |
 | `encryption` | `disabled` | no end-to-end encrypted rooms in v1 |
+
+## Federation between departments
+
+Each department runs its own server. With `federation.mode="allowlist"` (the
+default) a server only talks to the servers in `federation.allowlist`:
+
+```python
+Settings(
+    server_name="eng.corp.example",
+    federation={
+        "allowlist": ["sales.corp.example", "hr.corp.example"],
+        # Optional: skip discovery for servers you know the address of.
+        "servers": {"sales.corp.example": "https://matrix.sales.corp.example"},
+    },
+)
+```
+
+Other servers are found through `federation.servers`, then
+`https://<name>/.well-known/matrix/server`, then `https://<name>:8448`. Users
+invite and join across servers with the normal client API (`#room:sales.corp.example`
+aliases work too). Events to a server that is down are kept and delivered, in
+order, once it is back, even across restarts.
+
+`fast_chat_server.testing.harness.FederationNetwork` runs several servers in one
+process for tests, including partitions between them (see
+`tests/integration/test_federation.py`).
+
+## Known limitations of the prototype
+
+- Federation: after joining a room on another server you see messages from your
+  join onwards (no backfill of older history into `/messages`). No notary key
+  servers, no SRV lookups, no presence, to-device or device-list EDUs. Rooms of
+  versions 1 and 2 can't be joined over federation.
+- History visibility is always treated as `shared`. Presence is always offline.
+  Push rules are a stub. Thumbnails return the original image. No to-device
+  messages, lazy-loading of members, or end-to-end encryption.
+- Typing notifications and agent jobs live in the process that handles them. With
+  several workers, typing is per worker, and a room's agent jobs are ordered per
+  worker only.
+- GitLab group membership is checked at login, not when tokens are refreshed.
+- The Dockerfile and `docker-compose.yml` have not been built or run yet.
 
 ## Development
 

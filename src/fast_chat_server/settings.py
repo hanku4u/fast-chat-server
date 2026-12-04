@@ -25,6 +25,12 @@ class FederationSettings(BaseModel):
     allowlist: list[str] = Field(default_factory=list)
     # Value for /.well-known/matrix/server ("m.server"). Defaults to <server_name>:443.
     public_host: str | None = None
+    # Static routes, server name → base URL (e.g. {"sales.corp.example":
+    # "https://matrix.sales.corp.example:8448"}). Skips discovery for those servers.
+    servers: dict[str, str] = Field(default_factory=dict)
+    # Seconds between retries to an unreachable server start at this and double.
+    retry_initial_seconds: float = 5.0
+    retry_max_seconds: float = 3600.0
 
     @field_validator("allowlist")
     @classmethod
@@ -32,6 +38,11 @@ class FederationSettings(BaseModel):
         for name in names:
             parse_server_name(name)
         return names
+
+    def allows(self, server_name: str) -> bool:
+        if self.mode == "disabled":
+            return False
+        return self.mode == "open" or server_name in self.allowlist
 
 
 class CorsSettings(BaseModel):
@@ -55,6 +66,13 @@ class AuthSettings(BaseModel):
     gitlab: GitLabSettings = Field(default_factory=GitLabSettings)
     sso_redirect_allowlist: list[str] = Field(default_factory=list)
     access_token_lifetime_seconds: int = 3600
+
+
+class MediaSettings(BaseModel):
+    store_path: Path = Path("media_store")
+    max_upload_bytes: int = 50 * 1024 * 1024
+    # Spec v1.11 deprecates unauthenticated /_matrix/media/v3/download; off by default.
+    allow_unauthenticated_download: bool = False
 
 
 class Settings(BaseSettings):
@@ -83,6 +101,7 @@ class Settings(BaseSettings):
     federation: FederationSettings = Field(default_factory=FederationSettings)
     cors: CorsSettings = Field(default_factory=CorsSettings)
     auth: AuthSettings = Field(default_factory=AuthSettings)
+    media: MediaSettings = Field(default_factory=MediaSettings)
 
     spec_versions: list[str] = Field(default_factory=lambda: list(DEFAULT_SPEC_VERSIONS))
     enable_docs: bool = False

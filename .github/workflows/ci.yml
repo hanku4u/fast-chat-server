@@ -60,3 +60,35 @@ jobs:
             dragonfly) echo "FCS_TEST_REDIS_URL=redis://localhost:6380/0" >> "$GITHUB_ENV" ;;
           esac
       - run: uv run pytest -q
+
+  e2e:
+    name: e2e (matrix-js-sdk)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: tests/e2e/js/package-lock.json
+      - run: uv sync --all-extras --python 3.13
+      - run: npm ci
+        working-directory: tests/e2e/js
+      - run: uv run pytest -q tests/e2e -s
+
+  example-client:
+    name: example Vue client builds
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: examples/vue-client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: examples/vue-client/package-lock.json
+      - run: npm ci
+      - run: npm run build

@@ -21,23 +21,42 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from functools import cached_property
 from typing import Any
 
+import httpx
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.routing import BaseRoute, Mount
 
 from fast_chat_server import __version__
+from fast_chat_server.api import fcs as fcs_api
 from fast_chat_server.api import keys as key_api
+from fast_chat_server.api import media as media_api
 from fast_chat_server.api import well_known
+from fast_chat_server.api.client import auth as client_auth
+from fast_chat_server.api.client import misc as client_misc
+from fast_chat_server.api.client import rooms as client_rooms
+from fast_chat_server.api.client import sync as client_sync
 from fast_chat_server.api.client import versions as client_versions
+from fast_chat_server.api.federation import server as federation_server
 from fast_chat_server.api.federation import version as federation_version
 from fast_chat_server.bus import Bus, create_bus
 from fast_chat_server.core.signing import SigningKey, load_or_create_signing_key, sign_json
 from fast_chat_server.errors import install_error_handlers
+from fast_chat_server.federation.service import FederationService
+from fast_chat_server.services.auth import AuthService
+from fast_chat_server.services.ephemeral import TypingTracker, UserDataService
+from fast_chat_server.services.events import NEW_EVENTS_KEY, EventService
+from fast_chat_server.services.media import MediaService
+from fast_chat_server.services.notifier import StreamNotifier, wake_requested
+from fast_chat_server.services.rooms import RoomService
+from fast_chat_server.services.sso import SsoService
+from fast_chat_server.services.state import StateStore
+from fast_chat_server.services.sync import SyncService
 from fast_chat_server.settings import Settings
 from fast_chat_server.storage import Database
 from fast_chat_server.storage.migrate import upgrade_database
@@ -67,13 +86,38 @@ def _validate_prefix(prefix: str) -> str:
 
 
 class MatrixServer:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        http_transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        """``http_transport`` replaces the outgoing HTTP transport (GitLab, later
+        federation); tests use it to route requests to in-process apps."""
         self.settings = settings
         self.signing_key = _load_signing_key(settings)
         self._client_prefix = ""
         self._mode: str | None = None
         self._db: Database | None = None
         self._bus: Bus | None = None
+        self._http_transport = http_transport
+        self._http: httpx.AsyncClient | None = None
+        self._notifier: StreamNotifier | None = None
+        self.events = EventService(self)
+        self.state = StateStore(self)
+        self.federation = FederationService(self)
+        self.auth = AuthService(self)
+        self.sso = SsoService(self)
+        self.rooms = RoomService(self)
+        self.sync = SyncService(self)
+        self.typing = TypingTracker(self)
+        self.user_data = UserDataService(self)
+        self.media = MediaService(self)
+        self._startup_hooks: list[Callable[[MatrixServer], Awaitable[None]]] = []
+        self._shutdown_hooks: list[Callable[[MatrixServer], Awaitable[None]]] = []
+        self._extra_fcs_routers: list[APIRouter] = []
+        self._event_listeners: list[Callable[[dict[str, Any]], None]] = []
+        self._agents: Any = None
 
     # --- runtime resources ---------------------------------------------------------
 
@@ -90,8 +134,67 @@ class MatrixServer:
         return self._bus
 
     @property
+    def http(self) -> httpx.AsyncClient:
+        if self._http is None:
+            raise RuntimeError("MatrixServer has not been started (lifespan not running)")
+        return self._http
+
+    @property
+    def notifier(self) -> StreamNotifier:
+        if self._notifier is None:
+            raise RuntimeError("MatrixServer has not been started (lifespan not running)")
+        return self._notifier
+
+    @property
     def started(self) -> bool:
         return self._db is not None
+
+    def on_startup(self, hook: Callable[[MatrixServer], Awaitable[None]]) -> None:
+        self._startup_hooks.append(hook)
+
+    def on_shutdown(self, hook: Callable[[MatrixServer], Awaitable[None]]) -> None:
+        self._shutdown_hooks.append(hook)
+
+    def add_fcs_router(self, router: APIRouter) -> None:
+        """Extra routes under ``{client_prefix}/_fcs/v1`` (used by the agents package)."""
+        if self._mode is not None:
+            raise RuntimeError("add routers before install()/asgi_app")
+        self._extra_fcs_routers.append(router)
+
+    def add_event_listener(self, listener: Callable[[dict[str, Any]], None]) -> None:
+        """Call ``listener(event)`` for each event this process persists, after commit.
+
+        Listeners must not block; schedule work (e.g. put it on a queue) instead.
+        """
+        self._event_listeners.append(listener)
+
+    @property
+    def agents(self) -> Any:
+        """The LLM agent runtime (needs ``fast-chat-server[agents]``).
+
+        Register agents before the app starts: ``matrix.agents.register(my_agent)``.
+        """
+        if self._agents is None:
+            from fast_chat_server.agents.runtime import AgentRuntime
+
+            self._agents = AgentRuntime(self)
+        return self._agents
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[AsyncSession]:
+        """A write transaction; wakes /sync waiters after it commits if it changed streams."""
+        async with self.db.write() as session:
+            yield session
+        if wake_requested(session):
+            await self.notifier.wake()
+        for event in session.info.get(NEW_EVENTS_KEY, ()):
+            if self.federation.enabled:
+                self.federation.outbound.on_event(event)
+            for listener in self._event_listeners:
+                try:
+                    listener(event)
+                except Exception:
+                    logger.exception("event listener failed")
 
     async def startup(self) -> None:
         if self.started:
@@ -105,6 +208,13 @@ class MatrixServer:
             await db.close()
             raise
         self._db, self._bus = db, bus
+        self._http = httpx.AsyncClient(transport=self._http_transport, timeout=30.0)
+        self._notifier = StreamNotifier(bus)
+        await self._notifier.start()
+        await self.typing.start()
+        await self.federation.start()
+        for hook in self._startup_hooks:
+            await hook(self)
         logger.info(
             "fast-chat-server %s started for %s (db=%s, bus=%s)",
             __version__,
@@ -114,6 +224,16 @@ class MatrixServer:
         )
 
     async def shutdown(self) -> None:
+        for hook in reversed(self._shutdown_hooks):
+            await hook(self)
+        await self.federation.stop()
+        await self.typing.stop()
+        if self._notifier is not None:
+            await self._notifier.stop()
+            self._notifier = None
+        if self._http is not None:
+            await self._http.aclose()
+            self._http = None
         if self._bus is not None:
             await self._bus.close()
             self._bus = None
@@ -174,6 +294,17 @@ class MatrixServer:
     def _mounts(self) -> list[tuple[str, FastAPI]]:
         client = APIRouter()
         client.include_router(client_versions.router)
+        client.include_router(client_auth.router)
+        client.include_router(client_rooms.router)
+        client.include_router(client_sync.router)
+        client.include_router(client_misc.router)
+        client.include_router(media_api.client_router)
+
+        fcs = APIRouter()
+        fcs.include_router(fcs_api.router)
+        for extra in self._extra_fcs_routers:
+            fcs.include_router(extra)
+        client_cors = self.settings.cors.allow_origins
 
         mounts = [
             (
@@ -182,9 +313,17 @@ class MatrixServer:
             ),
             (
                 f"{self._client_prefix}/_matrix/client",
+                self._subapp("Client-Server API", client, cors_origins=client_cors),
+            ),
+            (
+                f"{self._client_prefix}/_matrix/media",
                 self._subapp(
-                    "Client-Server API", client, cors_origins=self.settings.cors.allow_origins
+                    "Media (legacy paths)", media_api.legacy_router, cors_origins=client_cors
                 ),
+            ),
+            (
+                f"{self._client_prefix}/_fcs/v1",
+                self._subapp("fast-chat-server extensions", fcs, cors_origins=client_cors),
             ),
         ]
         if self.settings.federation.mode != "disabled":
@@ -192,10 +331,17 @@ class MatrixServer:
                 ("/_matrix/key", self._subapp("keys", key_api.router, cors_origins=None)),
                 (
                     "/_matrix/federation",
-                    self._subapp("Server-Server API", federation_version.router, cors_origins=None),
+                    self._subapp("Server-Server API", self._federation_router(), cors_origins=None),
                 ),
             ]
         return mounts
+
+    @staticmethod
+    def _federation_router() -> APIRouter:
+        router = APIRouter()
+        router.include_router(federation_version.router)
+        router.include_router(federation_server.router)
+        return router
 
     def _claim(self, mode: str) -> None:
         if self._mode is not None:

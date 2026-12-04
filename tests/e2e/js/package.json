@@ -1,0 +1,12 @@
+{
+  "name": "fcs-e2e",
+  "private": true,
+  "type": "module",
+  "description": "End-to-end test: matrix-js-sdk against a running fast-chat-server",
+  "scripts": {
+    "test": "node e2e.mjs"
+  },
+  "dependencies": {
+    "matrix-js-sdk": "^45.2.0"
+  }
+}

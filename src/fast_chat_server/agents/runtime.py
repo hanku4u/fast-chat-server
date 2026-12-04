@@ -1,0 +1,645 @@
+"""Runs agents: listens to new events, evaluates triggers, runs Pydantic AI, replies.
+
+* Jobs for the same agent and room run one at a time, in order; different rooms
+  run in parallel up to ``max_concurrency``.
+* Runs that stop on tools needing approval are stored in the database and resume
+  when someone with enough power reacts ✅ (or ❌ to deny) to the approval message.
+* Every run is recorded in ``agent_runs`` with token usage.
+
+Agent jobs run in the process that persisted the triggering event. With several
+workers, per-room ordering holds per worker only (see the plan, Phase 4).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import secrets
+import time
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+from pydantic_ai import DeferredToolRequests, DeferredToolResults, ToolDenied
+from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelRequest
+from sqlalchemy import delete, select
+
+from fast_chat_server.agents.agent import MatrixAgent
+from fast_chat_server.agents.context import AgentContext, RoomHandle
+from fast_chat_server.agents.history import message_text, thread_root, to_model_messages
+from fast_chat_server.agents.triggers import Trigger, TriggerInput
+from fast_chat_server.core.auth_rules import get_user_power_level
+from fast_chat_server.core.ids import UserID
+from fast_chat_server.core.room_versions import get_room_version
+from fast_chat_server.errors import MatrixError
+from fast_chat_server.services.events import visible_event
+from fast_chat_server.services.serialize import EventSerializer
+from fast_chat_server.services.util import now_ms
+from fast_chat_server.storage.models import AgentPendingApproval, AgentRun, Event, User
+
+if TYPE_CHECKING:
+    from fast_chat_server.app import MatrixServer
+
+logger = logging.getLogger(__name__)
+
+APPROVE_KEYS = {"✅", "✔️", "👍", "approve", "approved", "yes"}
+DENY_KEYS = {"❌", "✖️", "👎", "deny", "denied", "no"}
+MAX_CONCURRENCY = 8
+
+
+@dataclass
+class _Job:
+    agent: MatrixAgent[Any]
+    room_id: str
+    event: dict[str, Any]
+    prompt_trigger: Trigger | None = None
+    # Resume after approval:
+    pending: AgentPendingApproval | None = None
+    approved: bool = False
+    decided_by: str | None = None
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+class AgentRuntime:
+    def __init__(self, server: MatrixServer, *, max_concurrency: int = MAX_CONCURRENCY) -> None:
+        self.server = server
+        self.agents: dict[str, MatrixAgent[Any]] = {}
+        self._pending_registration: list[MatrixAgent[Any]] = []
+        self._locks: defaultdict[tuple[str, str], asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._semaphore = asyncio.Semaphore(max_concurrency)
+        self._recent: defaultdict[tuple[str, str], deque[float]] = defaultdict(deque)
+        self._tasks: set[asyncio.Task[None]] = set()
+        self._running = False
+
+        from fast_chat_server.agents.api import router
+
+        server.add_fcs_router(router)
+        server.on_startup(self._startup)
+        server.on_shutdown(self._shutdown)
+        server.add_event_listener(self._on_event)
+
+    # --- registration ------------------------------------------------------------------
+
+    def register(self, agent: MatrixAgent[Any]) -> MatrixAgent[Any]:
+        user_id = f"@{agent.localpart}:{self.server.settings.server_name}"
+        if user_id in self.agents:
+            raise ValueError(f"agent {user_id} is already registered")
+        agent.user_id = user_id
+        self.agents[user_id] = agent
+        if self._running:
+            self._spawn(self._provision(agent))
+        return agent
+
+    async def _provision(self, agent: MatrixAgent[Any]) -> None:
+        async with self.server.transaction() as session:
+            user_id = await self.server.auth.ensure_local_user(
+                session, agent.localpart, display_name=agent.display_name, user_type="agent"
+            )
+            user = await session.get(User, user_id)
+            assert user is not None
+            user.user_type = "agent"
+            user.display_name = agent.display_name
+            if agent.avatar_url:
+                user.avatar_url = agent.avatar_url
+
+    async def _startup(self, _server: MatrixServer) -> None:
+        for agent in self.agents.values():
+            await self._provision(agent)
+        self._running = True
+
+    async def _shutdown(self, _server: MatrixServer) -> None:
+        self._running = False
+        for task in list(self._tasks):
+            task.cancel()
+        if self._tasks:
+            await asyncio.gather(*self._tasks, return_exceptions=True)
+
+    def _spawn(self, coro: Any) -> None:
+        task = asyncio.create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def wait_idle(self, timeout: float = 10.0) -> None:
+        """Wait until no agent work is in flight (useful in tests)."""
+        deadline = time.monotonic() + timeout
+        while self._tasks:
+            if time.monotonic() > deadline:
+                raise TimeoutError("agents still busy")
+            await asyncio.gather(*list(self._tasks), return_exceptions=True)
+
+    # --- dispatch ----------------------------------------------------------------------
+
+    def _on_event(self, event: dict[str, Any]) -> None:
+        if self._running and self.agents:
+            self._spawn(self._dispatch(event))
+
+    async def _dispatch(self, event: dict[str, Any]) -> None:
+        try:
+            await self._dispatch_inner(event)
+        except Exception:
+            logger.exception("agent dispatch failed for %s", event.get("event_id"))
+
+    async def _dispatch_inner(self, event: dict[str, Any]) -> None:
+        room_id = str(event["room_id"])
+        sender = str(event["sender"])
+        event_type = event.get("type")
+
+        # Invites to agents.
+        if event_type == "m.room.member" and event.get("state_key") in self.agents:
+            agent = self.agents[str(event["state_key"])]
+            if (
+                event["content"].get("membership") == "invite"
+                and agent.auto_join
+                and agent.room_allowed(room_id)
+                and self._sender_trusted(agent, sender)
+            ):
+                assert agent.user_id is not None
+                await self.server.rooms.join(agent.user_id, room_id)
+            return
+
+        if sender in self.agents:
+            return  # never react to agents (including ourselves)
+
+        is_response = event_type == "m.reaction" or (
+            event_type == "m.room.message" and self._reply_target(event) is not None
+        )
+        if is_response and await self._maybe_handle_approval(event):
+            return
+
+        async with self.server.db.read() as session:
+            state = await self.server.events.current_state(session, room_id)
+        joined = [
+            k
+            for (t, k), e in state.items()
+            if t == "m.room.member" and e["content"].get("membership") == "join"
+        ]
+        for user_id, agent in self.agents.items():
+            if user_id not in joined or not agent.room_allowed(room_id):
+                continue
+            if not self._sender_trusted(agent, sender):
+                continue
+            data = TriggerInput(
+                event=event,
+                agent_user_id=user_id,
+                agent_display_name=agent.display_name,
+                joined_members=len(joined),
+            )
+            trigger = next((t for t in agent.triggers if t.matches(data)), None)
+            if trigger is None:
+                continue
+            if not self._rate_ok(agent, room_id):
+                logger.warning("agent %s rate limited in %s", user_id, room_id)
+                continue
+            await self._run_serialized(
+                _Job(agent=agent, room_id=room_id, event=event, prompt_trigger=trigger)
+            )
+
+    def _sender_trusted(self, agent: MatrixAgent[Any], sender: str) -> bool:
+        local = UserID.parse(sender).server_name == self.server.settings.server_name
+        return local or agent.trust_remote_users
+
+    def _rate_ok(self, agent: MatrixAgent[Any], room_id: str) -> bool:
+        assert agent.user_id is not None
+        window = self._recent[(agent.user_id, room_id)]
+        now = time.monotonic()
+        while window and now - window[0] > 60:
+            window.popleft()
+        if len(window) >= agent.max_runs_per_minute:
+            return False
+        window.append(now)
+        return True
+
+    @staticmethod
+    def _reply_target(event: dict[str, Any]) -> str | None:
+        relates = event.get("content", {}).get("m.relates_to")
+        if not isinstance(relates, dict):
+            return None
+        if relates.get("rel_type") == "m.annotation":
+            target = relates.get("event_id")
+        else:
+            target = (relates.get("m.in_reply_to") or {}).get("event_id")
+        return target if isinstance(target, str) else None
+
+    async def _run_serialized(self, job: _Job) -> None:
+        assert job.agent.user_id is not None
+        async with self._locks[(job.agent.user_id, job.room_id)], self._semaphore:
+            if job.pending is not None:
+                await self._resume(job)
+            else:
+                await self._run(job)
+
+    # --- approvals ---------------------------------------------------------------------
+
+    async def _maybe_handle_approval(self, event: dict[str, Any]) -> bool:
+        target = self._reply_target(event)
+        if target is None:
+            return False
+        async with self.server.db.read() as session:
+            pending = await session.get(AgentPendingApproval, target)
+        if pending is None:
+            return False
+        content = event.get("content", {})
+        if event.get("type") == "m.reaction":
+            key = str(content.get("m.relates_to", {}).get("key", "")).strip()
+        else:
+            key = (message_text(event) or "").strip().lower()
+        if key in APPROVE_KEYS:
+            approved = True
+        elif key in DENY_KEYS:
+            approved = False
+        else:
+            return False
+        agent = self.agents.get(pending.agent_user_id)
+        if agent is None:
+            return False
+
+        sender = str(event["sender"])
+        async with self.server.db.read() as session:
+            room = await self.server.events.get_room(session, pending.room_id)
+            state = await self.server.events.current_state(session, pending.room_id)
+        level = get_user_power_level(state, sender, get_room_version(room.room_version))
+        allowed = level >= agent.approval_power_level or (
+            not approved and sender == pending.requester
+        )
+        if not allowed:
+            logger.info("%s may not decide approval %s", sender, target)
+            return True
+
+        # Claim the approval exactly once.
+        async with self.server.transaction() as session:
+            result = await session.execute(
+                delete(AgentPendingApproval).where(AgentPendingApproval.approval_event_id == target)
+            )
+        if getattr(result, "rowcount", 0) != 1:
+            return True
+        await self._run_serialized(
+            _Job(
+                agent=agent,
+                room_id=pending.room_id,
+                event=event,
+                pending=pending,
+                approved=approved,
+                decided_by=sender,
+            )
+        )
+        return True
+
+    # --- running -----------------------------------------------------------------------
+
+    async def _names(self, room_id: str) -> dict[str, str]:
+        async with self.server.db.read() as session:
+            state = await self.server.events.current_state(session, room_id)
+        return {
+            k: str(e["content"].get("displayname") or k)
+            for (t, k), e in state.items()
+            if t == "m.room.member"
+        }
+
+    async def _history(
+        self, agent: MatrixAgent[Any], room_id: str, trigger: dict[str, Any], root: str | None
+    ) -> list[dict[str, Any]]:
+        """Messages up to and including the trigger: the thread if there is one."""
+        async with self.server.db.read() as session:
+            trigger_row = await session.get(Event, trigger["event_id"])
+            assert trigger_row is not None
+            rows = list(
+                (
+                    await session.execute(
+                        select(Event)
+                        .where(
+                            Event.room_id == room_id,
+                            Event.type == "m.room.message",
+                            visible_event(),
+                            Event.stream_ordering <= trigger_row.stream_ordering,
+                        )
+                        .order_by(Event.stream_ordering.desc())
+                        .limit(agent.history_limit * 4)
+                    )
+                ).scalars()
+            )
+            events = await EventSerializer().serialize(session, list(reversed(rows)))
+        if root is not None:
+            events = [e for e in events if e["event_id"] == root or thread_root(e) == root]
+        else:
+            events = [e for e in events if thread_root(e) is None]
+        return events[-agent.history_limit :]
+
+    def _reply_relation(
+        self, agent: MatrixAgent[Any], trigger: dict[str, Any], joined_members: int
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        root = thread_root(trigger)
+        mode = agent.reply_mode
+        if mode == "auto":
+            mode = "message" if joined_members <= 2 and root is None else "thread"
+        if mode == "thread":
+            root = root or str(trigger["event_id"])
+            return (
+                {
+                    "rel_type": "m.thread",
+                    "event_id": root,
+                    "is_falling_back": True,
+                    "m.in_reply_to": {"event_id": trigger["event_id"]},
+                },
+                root,
+            )
+        if mode == "reply":
+            return {"m.in_reply_to": {"event_id": trigger["event_id"]}}, root
+        if root is not None:  # stay in the thread the message came from
+            return (
+                {
+                    "rel_type": "m.thread",
+                    "event_id": root,
+                    "is_falling_back": True,
+                    "m.in_reply_to": {"event_id": trigger["event_id"]},
+                },
+                root,
+            )
+        return None, None
+
+    async def _start_run(
+        self, agent: MatrixAgent[Any], room_id: str, trigger_id: str, requester: str
+    ) -> str:
+        run_id = secrets.token_hex(8)
+        async with self.server.transaction() as session:
+            session.add(
+                AgentRun(
+                    run_id=run_id,
+                    agent_user_id=agent.user_id,
+                    room_id=room_id,
+                    trigger_event_id=trigger_id,
+                    requester=requester,
+                    status="running",
+                    model=agent.model_name,
+                    created_ts=now_ms(),
+                )
+            )
+        return run_id
+
+    async def _finish_run(
+        self, run_id: str, status: str, usage: Any = None, error: str | None = None
+    ) -> None:
+        async with self.server.transaction() as session:
+            run = await session.get(AgentRun, run_id)
+            if run is None:
+                return
+            run.status = status
+            run.error = error
+            run.finished_ts = now_ms()
+            if usage is not None:
+                run.input_tokens += int(getattr(usage, "input_tokens", 0) or 0)
+                run.output_tokens += int(getattr(usage, "output_tokens", 0) or 0)
+                run.requests += int(getattr(usage, "requests", 0) or 0)
+                run.tool_calls += int(getattr(usage, "tool_calls", 0) or 0)
+
+    async def _context(
+        self, agent: MatrixAgent[Any], room_id: str, event: dict[str, Any], sender: str, run_id: str
+    ) -> AgentContext[Any]:
+        assert agent.user_id is not None
+        ctx: AgentContext[Any] = AgentContext(
+            server=self.server,
+            agent=agent,
+            room=RoomHandle(self.server, room_id, agent.user_id),
+            event=event,
+            sender=sender,
+            run_id=run_id,
+        )
+        ctx.app = await agent.build_app_deps(ctx)
+        return ctx
+
+    def _run_instructions(
+        self, agent: MatrixAgent[Any], room_name: str | None, sender: str, names: dict[str, str]
+    ) -> str:
+        where = f'the Matrix chat room "{room_name}"' if room_name else "a Matrix chat room"
+        return (
+            f"You are {agent.display_name} ({agent.user_id}), taking part in {where}. "
+            f"Messages from people are prefixed with their name. You are answering "
+            f"{names.get(sender, sender)} ({sender}). Reply with the message text only."
+        )
+
+    async def _run(self, job: _Job) -> None:
+        agent, room_id, event = job.agent, job.room_id, job.event
+        assert agent.user_id is not None
+        sender = str(event["sender"])
+        names = await self._names(room_id)
+        joined = await RoomHandle(self.server, room_id, agent.user_id).members()
+        relation, root = self._reply_relation(agent, event, len(joined))
+        run_id = await self._start_run(agent, room_id, str(event["event_id"]), sender)
+        await self.server.typing.set_typing(room_id, agent.user_id, True, 60_000)
+        try:
+            history_events = await self._history(agent, room_id, event, root)
+            history = to_model_messages(history_events, agent.user_id, names)
+            if job.prompt_trigger is not None and history:
+                body = message_text(event) or ""
+                data = TriggerInput(
+                    event=event,
+                    agent_user_id=agent.user_id,
+                    agent_display_name=agent.display_name,
+                    joined_members=len(joined),
+                )
+                stripped = job.prompt_trigger.strip(body, data)
+                if stripped != body:
+                    history = to_model_messages(
+                        [
+                            *history_events[:-1],
+                            {**event, "content": {**event["content"], "body": stripped}},
+                        ],
+                        agent.user_id,
+                        names,
+                    )
+            ctx = await self._context(agent, room_id, event, sender, run_id)
+            room_name = (await ctx.room.state("m.room.name") or {}).get("name")
+            prompt = None
+            if not history or not isinstance(history[-1], ModelRequest):
+                # Non-message triggers (on.event): describe the event to the model.
+                prompt = "Event received: " + json.dumps(
+                    {k: event.get(k) for k in ("type", "sender", "state_key", "content")}
+                )
+            result: Any = await agent.agent.run(
+                prompt,
+                message_history=history,
+                deps=ctx,
+                output_type=[str, DeferredToolRequests],
+                instructions=self._run_instructions(agent, room_name, sender, names),
+                usage_limits=agent.usage_limits,
+            )
+            await self._handle_output(job, run_id, result, relation, root, sender)
+        except asyncio.CancelledError:
+            await self._finish_run(run_id, "error", error="cancelled")
+            raise
+        except Exception as exc:
+            logger.exception("agent %s failed in %s", agent.user_id, room_id)
+            await self._finish_run(run_id, "error", error=repr(exc))
+            await self._send(
+                agent,
+                room_id,
+                "Sorry, something went wrong while answering.",
+                relation,
+                {"run_id": run_id, "status": "error"},
+                notice=True,
+            )
+        finally:
+            await self.server.typing.set_typing(room_id, agent.user_id, False, 0)
+
+    async def _resume(self, job: _Job) -> None:
+        pending = job.pending
+        assert pending is not None
+        agent = job.agent
+        assert agent.user_id is not None
+        calls = json.loads(pending.calls_json)
+        decided_by = job.decided_by or ""
+        results = DeferredToolResults(
+            approvals={
+                c["tool_call_id"]: True
+                if job.approved
+                else ToolDenied(f"The tool call was denied by {decided_by}.")
+                for c in calls
+            }
+        )
+        relation = None
+        if pending.thread_root:
+            relation = {
+                "rel_type": "m.thread",
+                "event_id": pending.thread_root,
+                "is_falling_back": True,
+                "m.in_reply_to": {"event_id": pending.approval_event_id},
+            }
+        else:
+            relation = {"m.in_reply_to": {"event_id": pending.approval_event_id}}
+        async with self.server.db.read() as session:
+            trigger_row = await session.get(Event, pending.trigger_event_id)
+            trigger = (
+                (await EventSerializer().serialize(session, [trigger_row]))[0]
+                if trigger_row
+                else job.event
+            )
+        run_id = pending.run_id
+        await self.server.typing.set_typing(job.room_id, agent.user_id, True, 60_000)
+        try:
+            ctx = await self._context(agent, job.room_id, trigger, pending.requester, run_id)
+            ctx.approved_by = decided_by  # type: ignore[attr-defined]
+            history = ModelMessagesTypeAdapter.validate_json(pending.messages_json)
+            result: Any = await agent.agent.run(
+                message_history=history,
+                deferred_tool_results=results,
+                deps=ctx,
+                output_type=[str, DeferredToolRequests],
+                usage_limits=agent.usage_limits,
+            )
+            await self._handle_output(
+                job,
+                run_id,
+                result,
+                relation,
+                pending.thread_root,
+                pending.requester,
+                trigger=trigger,
+            )
+        except Exception as exc:
+            logger.exception("agent %s failed resuming %s", agent.user_id, run_id)
+            await self._finish_run(run_id, "error", error=repr(exc))
+            await self._send(
+                agent,
+                job.room_id,
+                "Sorry, something went wrong while answering.",
+                relation,
+                {"run_id": run_id, "status": "error"},
+                notice=True,
+            )
+        finally:
+            await self.server.typing.set_typing(job.room_id, agent.user_id, False, 0)
+
+    async def _handle_output(
+        self,
+        job: _Job,
+        run_id: str,
+        result: Any,
+        relation: dict[str, Any] | None,
+        root: str | None,
+        requester: str,
+        trigger: dict[str, Any] | None = None,
+    ) -> None:
+        agent = job.agent
+        output = result.output
+        trigger = trigger or job.event
+        if isinstance(output, DeferredToolRequests):
+            calls: list[dict[str, Any]] = [
+                {"tool_call_id": c.tool_call_id, "tool_name": c.tool_name, "args": c.args_as_dict()}
+                for c in output.approvals
+            ]
+            described = "\n".join(
+                f"• {c['tool_name']}({', '.join(f'{k}={v!r}' for k, v in c['args'].items())})"
+                for c in calls
+            )
+            body = (
+                f"{agent.display_name} wants to run:\n{described}\n"
+                f"React with ✅ to approve or ❌ to deny "
+                f"(needs power level {agent.approval_power_level})."
+            )
+            approval_info = {
+                "run_id": run_id,
+                "status": "awaiting_approval",
+                "tools": calls,
+                "approve_key": "✅",
+                "deny_key": "❌",
+                "min_power_level": agent.approval_power_level,
+            }
+            event_id = await self._send(
+                agent,
+                job.room_id,
+                body,
+                relation,
+                {"run_id": run_id, "status": "awaiting_approval"},
+                notice=True,
+                extra={"fcs.agent.approval_request": approval_info},
+            )
+            async with self.server.transaction() as session:
+                session.add(
+                    AgentPendingApproval(
+                        approval_event_id=event_id,
+                        run_id=run_id,
+                        agent_user_id=agent.user_id,
+                        room_id=job.room_id,
+                        requester=requester,
+                        trigger_event_id=str(trigger["event_id"]),
+                        thread_root=root,
+                        messages_json=ModelMessagesTypeAdapter.dump_json(
+                            result.all_messages()
+                        ).decode(),
+                        calls_json=json.dumps(calls),
+                        created_ts=now_ms(),
+                    )
+                )
+            await self._finish_run(run_id, "awaiting_approval", result.usage)
+            return
+        text = str(output).strip() or "(no answer)"
+        await self._send(agent, job.room_id, text, relation, {"run_id": run_id, "status": "done"})
+        await self._finish_run(run_id, "done", result.usage)
+
+    async def _send(
+        self,
+        agent: MatrixAgent[Any],
+        room_id: str,
+        body: str,
+        relation: dict[str, Any] | None,
+        status: dict[str, Any],
+        *,
+        notice: bool = False,
+        extra: dict[str, Any] | None = None,
+    ) -> str:
+        assert agent.user_id is not None
+        content: dict[str, Any] = {
+            "msgtype": "m.notice" if notice else "m.text",
+            "body": body,
+            "fcs.agent": {"agent": agent.user_id, "model": agent.model_name, **status},
+            **(extra or {}),
+        }
+        if relation:
+            content["m.relates_to"] = relation
+        try:
+            return await RoomHandle(self.server, room_id, agent.user_id).send_event(
+                "m.room.message", content
+            )
+        except MatrixError:
+            logger.exception("agent %s could not send to %s", agent.user_id, room_id)
+            return ""

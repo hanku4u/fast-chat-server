@@ -18,6 +18,22 @@ on top of Pydantic AI.
 | D7 | GitLab groups in the ID token? | **Yes** (`groups_direct`) | No extra GitLab API call at login. Subgroup membership comes through the userinfo call only if access groups need inheritance (config flag). |
 | D8 | Frontend stack | **Vue.js + `matrix-js-sdk`** | `/sync` v3 is enough (D2 holds). The example client is a Vue 3 + Vite app using `matrix-js-sdk`. |
 
+### Judgement calls made for the first prototype (to review)
+
+| # | Call | Why |
+|---|---|---|
+| J1 | Phase 3 (agents) was built before Phase 2 (federation); Phase 2 followed on a branch built on Phase 3 | A usable single server with agents first, then federation. |
+| J9 | State groups are stored as deltas with a full snapshot every 50 | Small storage, short lookups, no external state store. |
+| J10 | A server is retried immediately when it contacts us; otherwise exponential backoff (5 s doubling to 1 h) | Fast recovery after a department server restarts. |
+| J11 | SQLite tests use temporary files, not `:memory:` | In-memory SQLite shares one connection, so background tasks could disturb open transactions. |
+| J2 | Room versions 10 and 11 can be created; 1–11 are understood | v11 is the current default everywhere. |
+| J3 | Agents answer in a thread in group rooms and inline in direct chats (`reply_mode="auto"`) | Keeps busy rooms readable. Set `reply_mode` per agent to change it. |
+| J4 | Tool approval needs power level 50 by default; the requester can always deny | Moderators approve risky actions; nobody can be forced into one. |
+| J5 | Agents only answer users of their own server unless `trust_remote_users=True` | Safe default for when federation arrives. |
+| J6 | Agent replies carry an `fcs.agent` content field; approvals carry `fcs.agent.approval_request` | Lets frontends style agent messages and draw approve/deny buttons. |
+| J7 | Unauthenticated media downloads are off by default | The spec deprecates them; `matrix-js-sdk` uses authenticated media. |
+| J8 | A refresh token reused after rotation revokes the whole device | Standard defence against stolen refresh tokens. |
+
 ---
 
 ## 1. Goals and non-goals
@@ -73,7 +89,9 @@ from fastapi import FastAPI
 from fast_chat_server import MatrixServer, Settings
 
 host = FastAPI()
-matrix = MatrixServer(Settings(server_name="eng.corp.example", database_url="postgresql+asyncpg://..."))
+matrix = MatrixServer(
+    Settings(server_name="eng.corp.example", database_url="postgresql+asyncpg://...")
+)
 
 # Mode A (recommended): one call that wires everything correctly
 matrix.install(host, client_prefix="/chat")
@@ -254,7 +272,14 @@ Target spec version **v1.12+**, default room version **11**.
   ID validation. Test against spec examples.
 - `/_matrix/client/versions`, `/.well-known/*`, `/_matrix/key/v2/server`.
 
-### Phase 1: A usable single server (3–4 weeks)
+### Phase 1: A usable single server (3–4 weeks) ✅ prototype done (2026-12-04, branch `claude/phase-1-client-api`)
+Done: SSO login, tokens and refresh, devices, rooms, membership, state, send,
+redact, `/messages`, `/context`, aliases, profile, typing, receipts, account data,
+filters, `/sync` with long-polling, authenticated media, `/_fcs/v1`, encryption
+policy, and a `matrix-js-sdk` end-to-end test. Not yet: to-device messages,
+lazy-loading members, history visibility other than `shared`, real thumbnails,
+push rules and `matrix-nio` tests. The Vue example client is in `examples/vue-client`.
+
 - **GitLab SSO login** (section 8): `m.login.sso` → GitLab OIDC → `m.login.token`;
   users created on first login; access + refresh tokens, devices, whoami, logout.
   Auth stays behind an `AuthProvider` interface, so a `HostAppAuthProvider` can
@@ -273,7 +298,16 @@ Target spec version **v1.12+**, default room version **11**.
   `matrix-nio` (Python) pass on SQLite. A reference "minimal client" example
   exists for frontend teams. Element Web logs in and chats as a manual smoke test.
 
-### Phase 2: Federation (4–6 weeks, the hardest part)
+### Phase 2: Federation (4–6 weeks, the hardest part) ✅ prototype done (2026-12-04, branch `claude/phase-2-federation`)
+Done: discovery (config, well-known, :8448), X-Matrix signing, key fetching and
+caching, inbound PDU checks with soft failure, missing events and state,
+state resolution v2 with state groups, durable per-destination sender, join,
+leave, invite and reject handshakes, directory and profile queries, typing and
+receipt EDUs. Tested with two in-process servers (SQLite and Postgres),
+partitions, restarts, and two real processes over HTTP. Not yet: client-side
+backfill, notary keys, SRV, presence/to-device/device-list EDUs, mTLS,
+per-server rate limits, Complement.
+
 - Server discovery (well-known, SRV, port 8448 rules), signed request auth
   (`X-Matrix` header), key fetching + caching + optional notary.
 - Inbound `/send` transactions: PDU validation (signatures, hashes, auth against
@@ -289,8 +323,13 @@ Target spec version **v1.12+**, default room version **11**.
 - **Milestone:** two instances (one SQLite, one Postgres) federate, and the
   relevant Complement tests pass.
 
-### Phase 3: Agents (2–3 weeks, can start in parallel with Phase 2)
-See section 7.
+### Phase 3: Agents (2–3 weeks, can start in parallel with Phase 2) ✅ MVP done (2026-12-04, branch `claude/phase-3-agents`)
+See section 7. Done: `MatrixAgent`, triggers, history, reply modes, tools with
+`AgentContext`, approvals by reaction or reply (persisted), run records with
+usage, rate limits, and the agent catalogue. Not yet: streaming replies
+(`m.replace` edits), the `on.history(...)` options, an admin view of runs, and
+cross-worker job ordering. Phases 0, 1, 3 and 2 are on stacked branches, in that order, each built on
+the previous one.
 
 ### Phase 4: Hardening and scale (ongoing)
 - Redis backend, multi-worker Postgres deployments, metrics (Prometheus), OpenTelemetry.
@@ -341,33 +380,38 @@ from pydantic import BaseModel
 from pydantic_ai import RunContext
 from fast_chat_server.agents import MatrixAgent, AgentContext, on
 
-class Deps(BaseModel):            # host-app dependencies (DB session, HTTP clients, ...)
+
+class Deps(BaseModel):  # host-app dependencies (DB session, HTTP clients, ...)
     tickets: "TicketService"
+
 
 helpdesk = MatrixAgent(
     localpart="helpdesk",
     display_name="Helpdesk",
     avatar="mxc://...",
-    model="anthropic:claude-sonnet-5-5",           # any pydantic-ai model string or Model instance
+    model="anthropic:claude-sonnet-5-5",  # any pydantic-ai model string or Model instance
     instructions="You are the IT helpdesk for the Engineering department...",
     deps_factory=lambda ctx: Deps(tickets=get_ticket_service()),
     triggers=[on.mention(), on.direct_message(), on.command("!ticket")],
     history=on.history(max_events=40, include_threads=True),
-    reply_mode="thread",                            # "thread" | "reply" | "message"
-    stream=True,                                    # progressive edits via m.replace
-    allowed_rooms=None,                             # or a predicate / list of room ids
+    reply_mode="thread",  # "thread" | "reply" | "message"
+    stream=True,  # progressive edits via m.replace
+    allowed_rooms=None,  # or a predicate / list of room ids
     rate_limit="20/minute per room",
 )
+
 
 @helpdesk.tool
 async def lookup_ticket(ctx: RunContext[AgentContext[Deps]], ticket_id: str) -> str:
     """Look up an internal ticket by ID."""
     return await ctx.deps.app.tickets.get(ticket_id)
 
-@helpdesk.tool(requires_approval=True)             # human-in-the-loop
+
+@helpdesk.tool(requires_approval=True)  # human-in-the-loop
 async def close_ticket(ctx: RunContext[AgentContext[Deps]], ticket_id: str) -> str:
     await ctx.deps.app.tickets.close(ticket_id, by=ctx.deps.sender)
     return "closed"
+
 
 matrix.agents.register(helpdesk)
 ```

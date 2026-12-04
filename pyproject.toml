@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 dependencies = [
+    "joserfc>=1.0",
     "fastapi>=0.115",
     "pydantic>=2.7",
     "pydantic-settings>=2.4",
@@ -19,8 +20,11 @@ dependencies = [
 [project.optional-dependencies]
 postgres = ["asyncpg>=0.29"]
 redis = ["redis>=5.0"]
+agents = ["pydantic-ai-slim>=1.0"]
 server = ["uvicorn[standard]>=0.30"]
-all = ["fast-chat-server[postgres,redis,server]"]
+# Test helpers in fast_chat_server.testing (mock GitLab, TestHomeserver).
+testing = ["asgi-lifespan>=2.1"]
+all = ["fast-chat-server[postgres,redis,server,testing,agents]"]
 
 [project.scripts]
 fcs = "fast_chat_server.cli:main"
@@ -61,6 +65,9 @@ src = ["src", "tests"]
 select = ["E", "F", "W", "I", "UP", "B", "ASYNC", "SIM", "RUF"]
 # Subscription.get(timeout=...) mirrors asyncio.Queue/redis-py on purpose.
 ignore = ["ASYNC109"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/fast_chat_server/storage/migrations/versions/*" = ["E501"]
 
 [tool.mypy]
 python_version = "3.11"
