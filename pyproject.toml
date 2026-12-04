@@ -20,10 +20,11 @@ dependencies = [
 [project.optional-dependencies]
 postgres = ["asyncpg>=0.29"]
 redis = ["redis>=5.0"]
+agents = ["pydantic-ai-slim>=1.0"]
 server = ["uvicorn[standard]>=0.30"]
 # Test helpers in fast_chat_server.testing (mock GitLab, TestHomeserver).
 testing = ["asgi-lifespan>=2.1"]
-all = ["fast-chat-server[postgres,redis,server,testing]"]
+all = ["fast-chat-server[postgres,redis,server,testing,agents]"]
 
 [project.scripts]
 fcs = "fast_chat_server.cli:main"

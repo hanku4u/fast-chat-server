@@ -45,6 +45,8 @@ if TYPE_CHECKING:
     from fast_chat_server.app import MatrixServer
 
 MAIN_STREAM = "main"
+# Session-info key listing events persisted in a transaction (dispatched after commit).
+NEW_EVENTS_KEY = "fcs_new_events"
 MAX_PREV_EVENTS = 10
 MAX_EVENT_BYTES = 65536
 
@@ -294,7 +296,9 @@ class EventService:
             )
         await session.flush()
         request_wake(session)
-        return {**signed, "event_id": event_id}
+        persisted = {**signed, "event_id": event_id}
+        session.info.setdefault(NEW_EVENTS_KEY, []).append(persisted)
+        return persisted
 
     async def _apply_redaction(
         self,

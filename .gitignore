@@ -12,3 +12,4 @@ build/
 *.db-shm
 *.signing.key
 .env
+dump.rdb

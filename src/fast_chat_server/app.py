@@ -48,7 +48,7 @@ from fast_chat_server.core.signing import SigningKey, load_or_create_signing_key
 from fast_chat_server.errors import install_error_handlers
 from fast_chat_server.services.auth import AuthService
 from fast_chat_server.services.ephemeral import TypingTracker, UserDataService
-from fast_chat_server.services.events import EventService
+from fast_chat_server.services.events import NEW_EVENTS_KEY, EventService
 from fast_chat_server.services.media import MediaService
 from fast_chat_server.services.notifier import StreamNotifier, wake_requested
 from fast_chat_server.services.rooms import RoomService
@@ -111,6 +111,8 @@ class MatrixServer:
         self._startup_hooks: list[Callable[[MatrixServer], Awaitable[None]]] = []
         self._shutdown_hooks: list[Callable[[MatrixServer], Awaitable[None]]] = []
         self._extra_fcs_routers: list[APIRouter] = []
+        self._event_listeners: list[Callable[[dict[str, Any]], None]] = []
+        self._agents: Any = None
 
     # --- runtime resources ---------------------------------------------------------
 
@@ -154,6 +156,25 @@ class MatrixServer:
             raise RuntimeError("add routers before install()/asgi_app")
         self._extra_fcs_routers.append(router)
 
+    def add_event_listener(self, listener: Callable[[dict[str, Any]], None]) -> None:
+        """Call ``listener(event)`` for each event this process persists, after commit.
+
+        Listeners must not block; schedule work (e.g. put it on a queue) instead.
+        """
+        self._event_listeners.append(listener)
+
+    @property
+    def agents(self) -> Any:
+        """The LLM agent runtime (needs ``fast-chat-server[agents]``).
+
+        Register agents before the app starts: ``matrix.agents.register(my_agent)``.
+        """
+        if self._agents is None:
+            from fast_chat_server.agents.runtime import AgentRuntime
+
+            self._agents = AgentRuntime(self)
+        return self._agents
+
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[AsyncSession]:
         """A write transaction; wakes /sync waiters after it commits if it changed streams."""
@@ -161,6 +182,12 @@ class MatrixServer:
             yield session
         if wake_requested(session):
             await self.notifier.wake()
+        for event in session.info.get(NEW_EVENTS_KEY, ()):
+            for listener in self._event_listeners:
+                try:
+                    listener(event)
+                except Exception:
+                    logger.exception("event listener failed")
 
     async def startup(self) -> None:
         if self.started:

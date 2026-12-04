@@ -100,6 +100,11 @@ class MatrixTestClient:
         )
         return str(result["event_id"])
 
+    async def messages(self, room_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        """The room's latest timeline events, oldest first."""
+        data = await self.get(f"/v3/rooms/{room_id}/messages", params={"dir": "b", "limit": limit})
+        return list(reversed(data["chunk"]))
+
     async def create_room(self, **body: Any) -> str:
         return str((await self.post("/v3/createRoom", body))["room_id"])
 
@@ -119,6 +124,7 @@ class TestHomeserver:
         self,
         database_url: str = "sqlite+aiosqlite:///:memory:",
         users: list[MockUser] | None = None,
+        agents: list[Any] | None = None,
         **settings: Any,
     ) -> None:
         self.oidc_app = create_mock_oidc_app(ISSUER, users=users)
@@ -147,6 +153,8 @@ class TestHomeserver:
         self.server = MatrixServer(
             self.settings, http_transport=httpx.ASGITransport(app=self.oidc_app)
         )
+        for agent in agents or []:
+            self.server.agents.register(agent)
         self.app = FastAPI()
         self._stack = contextlib.AsyncExitStack()
         self.http: httpx.AsyncClient | None = None
@@ -167,6 +175,11 @@ class TestHomeserver:
 
     async def __aexit__(self, *exc: object) -> None:
         await self._stack.aclose()
+
+    async def agents_idle(self, timeout: float = 10.0) -> None:
+        """Wait until registered agents have finished reacting to events."""
+        if self.server._agents is not None:
+            await self.server.agents.wait_idle(timeout)
 
     def anonymous(self) -> MatrixTestClient:
         assert self.http is not None

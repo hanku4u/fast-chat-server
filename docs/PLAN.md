@@ -73,7 +73,9 @@ from fastapi import FastAPI
 from fast_chat_server import MatrixServer, Settings
 
 host = FastAPI()
-matrix = MatrixServer(Settings(server_name="eng.corp.example", database_url="postgresql+asyncpg://..."))
+matrix = MatrixServer(
+    Settings(server_name="eng.corp.example", database_url="postgresql+asyncpg://...")
+)
 
 # Mode A (recommended): one call that wires everything correctly
 matrix.install(host, client_prefix="/chat")
@@ -341,33 +343,38 @@ from pydantic import BaseModel
 from pydantic_ai import RunContext
 from fast_chat_server.agents import MatrixAgent, AgentContext, on
 
-class Deps(BaseModel):            # host-app dependencies (DB session, HTTP clients, ...)
+
+class Deps(BaseModel):  # host-app dependencies (DB session, HTTP clients, ...)
     tickets: "TicketService"
+
 
 helpdesk = MatrixAgent(
     localpart="helpdesk",
     display_name="Helpdesk",
     avatar="mxc://...",
-    model="anthropic:claude-sonnet-5-5",           # any pydantic-ai model string or Model instance
+    model="anthropic:claude-sonnet-5-5",  # any pydantic-ai model string or Model instance
     instructions="You are the IT helpdesk for the Engineering department...",
     deps_factory=lambda ctx: Deps(tickets=get_ticket_service()),
     triggers=[on.mention(), on.direct_message(), on.command("!ticket")],
     history=on.history(max_events=40, include_threads=True),
-    reply_mode="thread",                            # "thread" | "reply" | "message"
-    stream=True,                                    # progressive edits via m.replace
-    allowed_rooms=None,                             # or a predicate / list of room ids
+    reply_mode="thread",  # "thread" | "reply" | "message"
+    stream=True,  # progressive edits via m.replace
+    allowed_rooms=None,  # or a predicate / list of room ids
     rate_limit="20/minute per room",
 )
+
 
 @helpdesk.tool
 async def lookup_ticket(ctx: RunContext[AgentContext[Deps]], ticket_id: str) -> str:
     """Look up an internal ticket by ID."""
     return await ctx.deps.app.tickets.get(ticket_id)
 
-@helpdesk.tool(requires_approval=True)             # human-in-the-loop
+
+@helpdesk.tool(requires_approval=True)  # human-in-the-loop
 async def close_ticket(ctx: RunContext[AgentContext[Deps]], ticket_id: str) -> str:
     await ctx.deps.app.tickets.close(ticket_id, by=ctx.deps.sender)
     return "closed"
+
 
 matrix.agents.register(helpdesk)
 ```

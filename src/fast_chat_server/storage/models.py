@@ -273,6 +273,50 @@ class Media(Base):
     quarantined: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
+# --- agents ---------------------------------------------------------------------
+
+
+class AgentRun(Base):
+    """One agent invocation: who asked, what it cost, how it ended."""
+
+    __tablename__ = "agent_runs"
+    __table_args__ = (Index("ix_agent_runs_agent_created", "agent_user_id", "created_ts"),)
+
+    run_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    agent_user_id: Mapped[str] = mapped_column(ID)
+    room_id: Mapped[str] = mapped_column(ID, index=True)
+    trigger_event_id: Mapped[str] = mapped_column(ID)
+    requester: Mapped[str] = mapped_column(ID)
+    # running | done | awaiting_approval | error
+    status: Mapped[str] = mapped_column(String(32))
+    model: Mapped[str | None] = mapped_column(String(255))
+    input_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
+    output_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
+    requests: Mapped[int] = mapped_column(Integer, default=0)
+    tool_calls: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_ts: Mapped[int] = mapped_column(BigInteger)
+    finished_ts: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class AgentPendingApproval(Base):
+    """A run paused on tools that need a human's approval. Survives restarts."""
+
+    __tablename__ = "agent_pending_approvals"
+
+    approval_event_id: Mapped[str] = mapped_column(ID, primary_key=True)
+    run_id: Mapped[str] = mapped_column(String(64), ForeignKey("agent_runs.run_id"))
+    agent_user_id: Mapped[str] = mapped_column(ID)
+    room_id: Mapped[str] = mapped_column(ID, index=True)
+    requester: Mapped[str] = mapped_column(ID)
+    trigger_event_id: Mapped[str] = mapped_column(ID)
+    thread_root: Mapped[str | None] = mapped_column(ID)
+    # pydantic-ai message history (ModelMessagesTypeAdapter JSON) and pending calls.
+    messages_json: Mapped[str] = mapped_column(Text)
+    calls_json: Mapped[str] = mapped_column(Text)
+    created_ts: Mapped[int] = mapped_column(BigInteger)
+
+
 # --- streams and federation keys ----------------------------------------------------
 
 

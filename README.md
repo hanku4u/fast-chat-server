@@ -28,8 +28,8 @@ matrix = MatrixServer(
     Settings(
         server_name="eng.corp.example",
         database_url="postgresql+asyncpg://fcs:secret@db/fcs",
-        signing_key_path="/secrets/signing.key",   # created on first start if missing
-        redis_url="redis://dragonfly:6379/0",       # optional
+        signing_key_path="/secrets/signing.key",  # created on first start if missing
+        redis_url="redis://dragonfly:6379/0",  # optional
     )
 )
 matrix.install(app, client_prefix="/chat")
