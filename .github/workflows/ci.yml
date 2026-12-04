@@ -76,3 +76,19 @@ jobs:
       - run: npm ci
         working-directory: tests/e2e/js
       - run: uv run pytest -q tests/e2e -s
+
+  example-client:
+    name: example Vue client builds
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: examples/vue-client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: examples/vue-client/package-lock.json
+      - run: npm ci
+      - run: npm run build

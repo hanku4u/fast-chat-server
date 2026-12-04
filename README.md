@@ -17,7 +17,8 @@ See [`docs/PLAN.md`](docs/PLAN.md) for the design, decisions and roadmap.
 > `matrix-js-sdk`: SSO login, rooms, messages, sync, media and agents.
 > **Federation (Phase 2) is not implemented yet**, so servers can't talk to each
 > other. Frontend teams should start with
-> [`docs/frontend-guide.md`](docs/frontend-guide.md).
+> [`docs/frontend-guide.md`](docs/frontend-guide.md) and the Vue example in
+> [`examples/vue-client`](examples/vue-client).
 
 ## Mounting into an existing FastAPI app
 

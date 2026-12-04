@@ -275,7 +275,7 @@ redact, `/messages`, `/context`, aliases, profile, typing, receipts, account dat
 filters, `/sync` with long-polling, authenticated media, `/_fcs/v1`, encryption
 policy, and a `matrix-js-sdk` end-to-end test. Not yet: to-device messages,
 lazy-loading members, history visibility other than `shared`, real thumbnails,
-push rules, `matrix-nio` tests, and an example client.
+push rules and `matrix-nio` tests. The Vue example client is in `examples/vue-client`.
 
 - **GitLab SSO login** (section 8): `m.login.sso` → GitLab OIDC → `m.login.token`;
   users created on first login; access + refresh tokens, devices, whoami, logout.
