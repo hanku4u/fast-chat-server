@@ -48,8 +48,12 @@ def create_mock_oidc_app(
     users: list[MockUser] | None = None,
     client_id: str = "fcs",
     client_secret: str = "secret",
+    browser_url: str | None = None,
 ) -> FastAPI:
+    """``browser_url`` is where browsers reach the provider, when it differs from the
+    issuer URL the homeserver uses (e.g. ``localhost`` vs a Docker service name)."""
     issuer = issuer.rstrip("/")
+    browser = (browser_url or issuer).rstrip("/")
     by_name = {u.username: u for u in (users or DEFAULT_USERS)}
     key = RSAKey.generate_key(2048, parameters={"kid": "mock-1", "alg": "RS256", "use": "sig"})
     codes: dict[str, dict[str, Any]] = {}
@@ -60,7 +64,7 @@ def create_mock_oidc_app(
     async def discovery() -> dict[str, Any]:
         return {
             "issuer": issuer,
-            "authorization_endpoint": f"{issuer}/oauth/authorize",
+            "authorization_endpoint": f"{browser}/oauth/authorize",
             "token_endpoint": f"{issuer}/oauth/token",
             "userinfo_endpoint": f"{issuer}/oauth/userinfo",
             "jwks_uri": f"{issuer}/oauth/discovery/keys",

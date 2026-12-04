@@ -79,7 +79,12 @@ def _cmd_mock_oidc(args: argparse.Namespace) -> int:
     from fast_chat_server.testing.mock_oidc import create_mock_oidc_app
 
     issuer = args.issuer or f"http://{args.host}:{args.port}"
-    app = create_mock_oidc_app(issuer, client_id=args.client_id, client_secret=args.client_secret)
+    app = create_mock_oidc_app(
+        issuer,
+        client_id=args.client_id,
+        client_secret=args.client_secret,
+        browser_url=args.browser_url,
+    )
     print(f"mock GitLab OIDC issuer: {issuer} (client_id={args.client_id})", file=sys.stderr)
     uvicorn.run(app, host=args.host, port=args.port)
     return 0
@@ -106,6 +111,7 @@ def main(argv: list[str] | None = None) -> int:
     mock.add_argument("--host", default="127.0.0.1")
     mock.add_argument("--port", type=int, default=9000)
     mock.add_argument("--issuer", help="defaults to http://<host>:<port>")
+    mock.add_argument("--browser-url", help="URL browsers use, if different from the issuer")
     mock.add_argument("--client-id", default="fcs")
     mock.add_argument("--client-secret", default="secret")
     mock.set_defaults(func=_cmd_mock_oidc)

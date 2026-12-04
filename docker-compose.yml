@@ -1,0 +1,54 @@
+# Local development stack for frontend teams: a homeserver, Postgres, Dragonfly
+# and a mock GitLab (sign in as alice, bob, carol or admin; no passwords).
+#
+#   docker compose up --build
+#   homeserver: http://localhost:8008     mock GitLab: http://localhost:9000
+#
+# Your Vue dev server must run on http://localhost:5173 (the allowed SSO redirect);
+# change FCS_AUTH__SSO_REDIRECT_ALLOWLIST and FCS_CORS__ALLOW_ORIGINS otherwise.
+services:
+  homeserver:
+    build: .
+    ports: ["8008:8008"]
+    environment:
+      FCS_SERVER_NAME: localhost
+      FCS_PUBLIC_BASEURL: http://localhost:8008
+      FCS_DATABASE_URL: postgresql+asyncpg://fcs:fcs@postgres:5432/fcs
+      FCS_REDIS_URL: redis://dragonfly:6379/0
+      FCS_FEDERATION__MODE: disabled
+      FCS_AUTH__GITLAB__ISSUER: http://mock-gitlab:9000
+      FCS_AUTH__GITLAB__CLIENT_ID: fcs
+      FCS_AUTH__GITLAB__CLIENT_SECRET: secret
+      FCS_AUTH__GITLAB__ALLOWED_GROUPS: '["eng"]'
+      FCS_AUTH__GITLAB__ADMIN_GROUPS: '["eng/chat-admins"]'
+      FCS_AUTH__SSO_REDIRECT_ALLOWLIST: '["http://localhost:5173/*"]'
+      FCS_CORS__ALLOW_ORIGINS: '["http://localhost:5173"]'
+      FCS_ENABLE_DOCS: "true"
+    volumes: ["fcs-data:/data"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      dragonfly: { condition: service_started }
+      mock-gitlab: { condition: service_started }
+
+  mock-gitlab:
+    build: .
+    command: ["fcs", "mock-oidc", "--host", "0.0.0.0", "--port", "9000",
+              "--issuer", "http://mock-gitlab:9000", "--browser-url", "http://localhost:9000"]
+    ports: ["9000:9000"]
+
+  postgres:
+    image: postgres:16
+    environment: { POSTGRES_USER: fcs, POSTGRES_PASSWORD: fcs, POSTGRES_DB: fcs }
+    volumes: ["pg-data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "fcs"]
+      interval: 2s
+      retries: 20
+
+  dragonfly:
+    image: docker.dragonflydb.io/dragonflydb/dragonfly:latest
+    ulimits: { memlock: -1 }
+
+volumes:
+  fcs-data:
+  pg-data:
