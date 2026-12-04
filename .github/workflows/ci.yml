@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --all-extras --python 3.13
+      - run: uv run ruff check src tests
+      - run: uv run ruff format --check src tests
+      - run: uv run mypy
+
+  test:
+    name: test (py${{ matrix.python }}, ${{ matrix.db }}, ${{ matrix.bus }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { python: "3.11", db: sqlite, bus: memory }
+          - { python: "3.13", db: sqlite, bus: memory }
+          - { python: "3.13", db: sqlite, bus: redis }
+          - { python: "3.13", db: postgres, bus: memory }
+          - { python: "3.13", db: postgres, bus: redis }
+          - { python: "3.13", db: postgres, bus: dragonfly }
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: fcs_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-retries 10
+      dragonfly:
+        image: docker.dragonflydb.io/dragonflydb/dragonfly:latest
+        ports: ["6380:6379"]
+        options: --ulimit memlock=-1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --all-extras --python ${{ matrix.python }}
+      - name: Select backends
+        run: |
+          if [ "${{ matrix.db }}" = postgres ]; then
+            echo "FCS_TEST_DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/fcs_test" >> "$GITHUB_ENV"
+          fi
+          case "${{ matrix.bus }}" in
+            redis) echo "FCS_TEST_REDIS_URL=redis://localhost:6379/0" >> "$GITHUB_ENV" ;;
+            dragonfly) echo "FCS_TEST_REDIS_URL=redis://localhost:6380/0" >> "$GITHUB_ENV" ;;
+          esac
+      - run: uv run pytest -q

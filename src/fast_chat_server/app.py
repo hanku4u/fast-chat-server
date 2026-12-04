@@ -1,0 +1,248 @@
+"""``MatrixServer``: owns the database, bus and signing key, and builds the ASGI apps.
+
+Two ways to serve it:
+
+* ``matrix.install(host_app, client_prefix="/chat")``: the supported mode for an
+  existing FastAPI app (decision D1). Matrix requires some paths at the domain
+  root, so this mounts:
+
+  - ``/.well-known/matrix``            discovery (clients and servers)
+  - ``{client_prefix}/_matrix/client`` Client-Server API
+  - ``/_matrix/key``                   signing keys
+  - ``/_matrix/federation``            Server-Server API
+
+  and runs the server's startup/shutdown inside the host app's lifespan.
+
+* ``matrix.asgi_app``: a standalone app with all of the above under its own root
+  (used by ``fcs run`` and for tests).
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from functools import cached_property
+from typing import Any
+
+from fastapi import APIRouter, FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from starlette.routing import BaseRoute, Mount
+
+from fast_chat_server import __version__
+from fast_chat_server.api import keys as key_api
+from fast_chat_server.api import well_known
+from fast_chat_server.api.client import versions as client_versions
+from fast_chat_server.api.federation import version as federation_version
+from fast_chat_server.bus import Bus, create_bus
+from fast_chat_server.core.signing import SigningKey, load_or_create_signing_key, sign_json
+from fast_chat_server.errors import install_error_handlers
+from fast_chat_server.settings import Settings
+from fast_chat_server.storage import Database
+from fast_chat_server.storage.migrate import upgrade_database
+
+logger = logging.getLogger(__name__)
+
+_CORS_HEADERS = ["Authorization", "Content-Type", "X-Requested-With", "Accept"]
+_CORS_METHODS = ["GET", "POST", "PUT", "DELETE", "OPTIONS"]
+
+
+def _load_signing_key(settings: Settings) -> SigningKey:
+    if settings.signing_key is not None:
+        return SigningKey.from_line(settings.signing_key.get_secret_value())
+    if settings.signing_key_path is not None:
+        return load_or_create_signing_key(settings.signing_key_path)
+    logger.warning(
+        "No signing key configured; generated an ephemeral one. Remote servers will "
+        "reject this server's events after a restart. Set signing_key_path in production."
+    )
+    return SigningKey.generate()
+
+
+def _validate_prefix(prefix: str) -> str:
+    if prefix and (not prefix.startswith("/") or prefix.endswith("/")):
+        raise ValueError("client_prefix must be '' or start with '/' and not end with '/'")
+    return prefix
+
+
+class MatrixServer:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.signing_key = _load_signing_key(settings)
+        self._client_prefix = ""
+        self._mode: str | None = None
+        self._db: Database | None = None
+        self._bus: Bus | None = None
+
+    # --- runtime resources ---------------------------------------------------------
+
+    @property
+    def db(self) -> Database:
+        if self._db is None:
+            raise RuntimeError("MatrixServer has not been started (lifespan not running)")
+        return self._db
+
+    @property
+    def bus(self) -> Bus:
+        if self._bus is None:
+            raise RuntimeError("MatrixServer has not been started (lifespan not running)")
+        return self._bus
+
+    @property
+    def started(self) -> bool:
+        return self._db is not None
+
+    async def startup(self) -> None:
+        if self.started:
+            return
+        db = Database(self.settings.database_url, echo=self.settings.database_echo)
+        try:
+            if self.settings.auto_migrate:
+                await upgrade_database(db)
+            bus = create_bus(self.settings.redis_url, namespace=self.settings.server_name)
+        except BaseException:
+            await db.close()
+            raise
+        self._db, self._bus = db, bus
+        logger.info(
+            "fast-chat-server %s started for %s (db=%s, bus=%s)",
+            __version__,
+            self.settings.server_name,
+            db.dialect,
+            bus.backend,
+        )
+
+    async def shutdown(self) -> None:
+        if self._bus is not None:
+            await self._bus.close()
+            self._bus = None
+        if self._db is not None:
+            await self._db.close()
+            self._db = None
+
+    @asynccontextmanager
+    async def lifespan(self) -> AsyncIterator[None]:
+        await self.startup()
+        try:
+            yield
+        finally:
+            await self.shutdown()
+
+    # --- protocol helpers -------------------------------------------------------------
+
+    @property
+    def client_base_url(self) -> str:
+        if self.settings.public_baseurl:
+            return self.settings.public_baseurl
+        return f"https://{self.settings.server_name}{self._client_prefix}"
+
+    def signed_server_keys(self, now_ms: int | None = None) -> dict[str, Any]:
+        now_ms = int(time.time() * 1000) if now_ms is None else now_ms
+        verify_key = self.signing_key.verify_key
+        body = {
+            "server_name": self.settings.server_name,
+            "valid_until_ts": now_ms + self.settings.key_validity_period_ms,
+            "verify_keys": {verify_key.key_id: {"key": verify_key.public_base64}},
+            "old_verify_keys": {},
+        }
+        return sign_json(body, self.settings.server_name, self.signing_key)
+
+    # --- ASGI apps --------------------------------------------------------------------
+
+    def _subapp(self, title: str, router: APIRouter, *, cors_origins: list[str] | None) -> FastAPI:
+        docs = self.settings.enable_docs
+        app = FastAPI(
+            title=f"fast-chat-server: {title}",
+            version=__version__,
+            docs_url="/docs" if docs else None,
+            redoc_url=None,
+            openapi_url="/openapi.json" if docs else None,
+        )
+        app.state.matrix_server = self
+        install_error_handlers(app)
+        app.include_router(router)
+        if cors_origins:
+            app.add_middleware(
+                CORSMiddleware,
+                allow_origins=cors_origins,
+                allow_methods=_CORS_METHODS,
+                allow_headers=_CORS_HEADERS,
+            )
+        return app
+
+    def _mounts(self) -> list[tuple[str, FastAPI]]:
+        client = APIRouter()
+        client.include_router(client_versions.router)
+
+        mounts = [
+            (
+                "/.well-known/matrix",
+                self._subapp("well-known", well_known.router, cors_origins=["*"]),
+            ),
+            (
+                f"{self._client_prefix}/_matrix/client",
+                self._subapp(
+                    "Client-Server API", client, cors_origins=self.settings.cors.allow_origins
+                ),
+            ),
+        ]
+        if self.settings.federation.mode != "disabled":
+            mounts += [
+                ("/_matrix/key", self._subapp("keys", key_api.router, cors_origins=None)),
+                (
+                    "/_matrix/federation",
+                    self._subapp("Server-Server API", federation_version.router, cors_origins=None),
+                ),
+            ]
+        return mounts
+
+    def _claim(self, mode: str) -> None:
+        if self._mode is not None:
+            raise RuntimeError(f"MatrixServer is already served via {self._mode}()")
+        self._mode = mode
+
+    def install(self, host: FastAPI, *, client_prefix: str = "") -> None:
+        """Mount the Matrix apps into ``host`` and tie startup/shutdown to its lifespan.
+
+        Mounts are placed before the host's existing routes, so a host catch-all
+        route cannot shadow Matrix paths.
+        """
+        self._claim("install")
+        self._client_prefix = _validate_prefix(client_prefix)
+
+        new_routes: list[BaseRoute] = [Mount(path, app=app) for path, app in self._mounts()]
+        host.router.routes[:0] = new_routes
+
+        host_lifespan: Callable[[Any], AbstractAsyncContextManager[Any]] = (
+            host.router.lifespan_context
+        )
+
+        @asynccontextmanager
+        async def merged_lifespan(app: Any) -> AsyncIterator[Any]:
+            async with self.lifespan(), host_lifespan(app) as state:
+                yield state
+
+        host.router.lifespan_context = merged_lifespan
+
+    @cached_property
+    def asgi_app(self) -> FastAPI:
+        """A standalone app serving every Matrix path from its own root."""
+        self._claim("asgi_app")
+
+        @asynccontextmanager
+        async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+            async with self.lifespan():
+                yield
+
+        app = FastAPI(
+            title="fast-chat-server",
+            version=__version__,
+            lifespan=lifespan,
+            docs_url=None,
+            redoc_url=None,
+            openapi_url=None,
+        )
+        for path, sub in self._mounts():
+            app.mount(path, sub)
+        return app

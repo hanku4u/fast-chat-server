@@ -14,6 +14,9 @@ on top of Pydantic AI.
 | D3 | Identity provider | **GitLab SSO** (OIDC) | GitLab is the only login method in v1; users are created on first login (section 8). |
 | D4 | Unencrypted rooms by default? | **Yes** | E2EE key endpoints move out of Phase 1. Encryption is off by policy in v1, and agents work in every room. |
 | D5 | Package name | `fast-chat-server` / `fast_chat_server` | — |
+| D6 | One GitLab for all departments? | **Yes** | User IDs differ only by server name. Each server decides who may log in through configured **access groups** (`allowed_groups`), not by guessing a "primary" group. A person in several servers' access groups can have an account on each. |
+| D7 | GitLab groups in the ID token? | **Yes** (`groups_direct`) | No extra GitLab API call at login. Subgroup membership comes through the userinfo call only if access groups need inheritance (config flag). |
+| D8 | Frontend stack | **Vue.js + `matrix-js-sdk`** | `/sync` v3 is enough (D2 holds). The example client is a Vue 3 + Vite app using `matrix-js-sdk`. |
 
 ---
 
@@ -244,7 +247,7 @@ non-Redis option for the configured database.
 
 Target spec version **v1.12+**, default room version **11**.
 
-### Phase 0: Foundations (1–2 weeks)
+### Phase 0: Foundations (1–2 weeks) ✅ done (2026-12-04)
 - Project scaffolding, settings, `MatrixServer.install()`, error handling, lifespan.
 - Storage layer + Alembic for both dialects; CI matrix runs both.
 - `core`: canonical JSON, ed25519 signing, content/reference hashing, redaction,
@@ -442,7 +445,8 @@ discovery at `/.well-known/openid-configuration`). We register one GitLab
    `m.login.token` and receives access + refresh tokens.
 
 **Policy hooks driven by GitLab groups (config):**
-- `allowed_groups`: who may log in to this department's server at all.
+- `allowed_groups`: the access groups for this department's server (D6). Only
+  members may log in; membership is re-checked on every SSO login and token refresh.
 - `admin_groups`: server admins (admin API).
 - `auto_join`: `{"eng/platform": ["#platform:eng.corp.example"]}` joins users to rooms on login.
 - `agent_access`: which groups may invoke which agents.
@@ -487,7 +491,7 @@ Since we ship no UI (D2), the API itself is the product.
 **Deliverables for frontend teams**
 - `docs/frontend-guide.md`: login with GitLab, sync loop, sending, pagination,
   agents, custom events, error handling.
-- `examples/minimal-web-client/` (TypeScript + matrix-js-sdk, about 200 lines) and
+- `examples/vue-client/` (Vue 3 + Vite + matrix-js-sdk: SSO login, room list, timeline, agent picker) and
   `examples/python-bot/` (matrix-nio), both run in CI against the server.
 - A `docker compose` dev stack (server + Postgres + Dragonfly + a mock OIDC
   provider) so frontend teams can develop without real GitLab access.
@@ -549,18 +553,14 @@ Extras: `fast-chat-server[postgres]`, `[redis]`, `[agents]`, `[s3]`, `[all]`.
 1. **State resolution and federation correctness.** This is where homeservers go
    wrong. Mitigate by isolating it in `core`, using spec vectors, Complement, and
    (optionally) differential testing against Synapse in CI.
-2. **One GitLab for all departments?** If every department server uses the same
-   GitLab, user IDs differ only by server (`@alice:eng...` vs. `@alice:sales...`).
-   We need a rule for which server a person's account lives on (proposal: their
-   primary GitLab group decides, and `allowed_groups` enforces it).
-3. **GitLab group claims.** Confirm the company's GitLab version puts `groups_direct`
-   in the ID token, or plan on a userinfo call (or the GitLab API) at login.
-4. **Frontend teams' SDK choice.** If a team picks `matrix-rust-sdk` (or anything
-   that needs Sliding Sync), D2 needs to be revisited early.
-5. **Data retention/compliance** (legal hold, export). Confirm requirements before Phase 4.
+2. **Access-group design (D6).** Which GitLab group(s) grant access to each
+   department server, and whether subgroups inherit access. This is configuration,
+   not code, but it should be agreed before rollout.
+3. **Data retention/compliance** (legal hold, export). Confirm requirements before Phase 4.
 
 **Resolved:** root paths (D1), Element X / Sliding Sync (D2), identity provider (D3),
-encryption (D4), package name (D5).
+encryption (D4), package name (D5), single GitLab (D6), group claims (D7),
+frontend stack (D8).
 
 ---
 

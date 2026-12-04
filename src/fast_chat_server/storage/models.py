@@ -1,0 +1,230 @@
+"""Initial schema: identity, rooms, events, state and server keys.
+
+Tables for media, account data, receipts and the federation outbox arrive with
+the phases that use them. Times are milliseconds since the epoch (BIGINT), as in
+Matrix. Event JSON is stored as canonical-JSON text so it can be re-served byte
+for byte.
+"""
+
+from __future__ import annotations
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    MetaData,
+    String,
+    Text,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+# Stable constraint names keep Alembic migrations (and SQLite batch mode) predictable.
+NAMING_CONVENTION = {
+    "ix": "ix_%(column_0_label)s",
+    "uq": "uq_%(table_name)s_%(column_0_name)s",
+    "ck": "ck_%(table_name)s_%(constraint_name)s",
+    "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
+    "pk": "pk_%(table_name)s",
+}
+
+# BIGINT autoincrement primary keys need to be INTEGER in SQLite to alias the rowid.
+BigIntPK = BigInteger().with_variant(Integer(), "sqlite")
+ID = String(255)
+
+
+class Base(DeclarativeBase):
+    metadata = MetaData(naming_convention=NAMING_CONVENTION)
+
+
+# --- identity -------------------------------------------------------------------
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    user_id: Mapped[str] = mapped_column(ID, primary_key=True)
+    display_name: Mapped[str | None] = mapped_column(Text)
+    avatar_url: Mapped[str | None] = mapped_column(Text)
+    # None for people; "agent" for LLM agents; "appservice" for appservice users.
+    user_type: Mapped[str | None] = mapped_column(String(32))
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_deactivated: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_ts: Mapped[int] = mapped_column(BigInteger)
+
+
+class UserExternalId(Base):
+    """Maps an identity provider subject (GitLab's immutable ``sub``) to a user."""
+
+    __tablename__ = "user_external_ids"
+
+    provider: Mapped[str] = mapped_column(String(64), primary_key=True)
+    subject: Mapped[str] = mapped_column(String(255), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ID, ForeignKey("users.user_id"), index=True)
+
+
+class Device(Base):
+    __tablename__ = "devices"
+
+    user_id: Mapped[str] = mapped_column(ID, ForeignKey("users.user_id"), primary_key=True)
+    device_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    display_name: Mapped[str | None] = mapped_column(Text)
+    last_seen_ts: Mapped[int | None] = mapped_column(BigInteger)
+    last_seen_ip: Mapped[str | None] = mapped_column(String(64))
+
+
+class AccessToken(Base):
+    __tablename__ = "access_tokens"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["user_id", "device_id"],
+            ["devices.user_id", "devices.device_id"],
+            ondelete="CASCADE",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    # SHA-256 of the token; the token itself is never stored.
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    user_id: Mapped[str] = mapped_column(ID, index=True)
+    device_id: Mapped[str] = mapped_column(String(255))
+    created_ts: Mapped[int] = mapped_column(BigInteger)
+    expires_ts: Mapped[int | None] = mapped_column(BigInteger)
+    refresh_token_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("refresh_tokens.id", ondelete="CASCADE")
+    )
+
+
+class RefreshToken(Base):
+    __tablename__ = "refresh_tokens"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["user_id", "device_id"],
+            ["devices.user_id", "devices.device_id"],
+            ondelete="CASCADE",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    user_id: Mapped[str] = mapped_column(ID, index=True)
+    device_id: Mapped[str] = mapped_column(String(255))
+    created_ts: Mapped[int] = mapped_column(BigInteger)
+    # Set once the token has been exchanged; reuse after that revokes the chain.
+    next_token_id: Mapped[int | None] = mapped_column(BigInteger)
+
+
+# --- rooms and events -------------------------------------------------------------
+
+
+class Room(Base):
+    __tablename__ = "rooms"
+
+    room_id: Mapped[str] = mapped_column(ID, primary_key=True)
+    room_version: Mapped[str] = mapped_column(String(32))
+    creator: Mapped[str | None] = mapped_column(ID)
+    created_ts: Mapped[int] = mapped_column(BigInteger)
+    is_public: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class Event(Base):
+    __tablename__ = "events"
+    __table_args__ = (
+        Index("ix_events_room_stream", "room_id", "stream_ordering"),
+        Index("ix_events_room_depth", "room_id", "depth"),
+    )
+
+    event_id: Mapped[str] = mapped_column(ID, primary_key=True)
+    room_id: Mapped[str] = mapped_column(ID, ForeignKey("rooms.room_id"))
+    type: Mapped[str] = mapped_column(String(255))
+    state_key: Mapped[str | None] = mapped_column(String(255))
+    sender: Mapped[str] = mapped_column(ID)
+    origin_server_ts: Mapped[int] = mapped_column(BigInteger)
+    depth: Mapped[int] = mapped_column(BigInteger)
+    # Position in the local "events" stream; drives /sync. Unique and gap-tolerant.
+    stream_ordering: Mapped[int] = mapped_column(BigInteger, unique=True)
+    json: Mapped[str] = mapped_column(Text)
+    # Outliers are known events whose place in the room DAG we haven't processed.
+    outlier: Mapped[bool] = mapped_column(Boolean, default=False)
+    rejected_reason: Mapped[str | None] = mapped_column(Text)
+    redacted_by: Mapped[str | None] = mapped_column(ID)
+
+
+class EventEdge(Base):
+    __tablename__ = "event_edges"
+
+    event_id: Mapped[str] = mapped_column(
+        ID, ForeignKey("events.event_id", ondelete="CASCADE"), primary_key=True
+    )
+    prev_event_id: Mapped[str] = mapped_column(ID, primary_key=True, index=True)
+
+
+class EventAuth(Base):
+    __tablename__ = "event_auth"
+
+    event_id: Mapped[str] = mapped_column(
+        ID, ForeignKey("events.event_id", ondelete="CASCADE"), primary_key=True
+    )
+    auth_event_id: Mapped[str] = mapped_column(ID, primary_key=True)
+
+
+class RoomForwardExtremity(Base):
+    __tablename__ = "room_forward_extremities"
+
+    room_id: Mapped[str] = mapped_column(ID, ForeignKey("rooms.room_id"), primary_key=True)
+    event_id: Mapped[str] = mapped_column(ID, primary_key=True)
+
+
+class CurrentStateEvent(Base):
+    __tablename__ = "current_state_events"
+
+    room_id: Mapped[str] = mapped_column(ID, ForeignKey("rooms.room_id"), primary_key=True)
+    type: Mapped[str] = mapped_column(String(255), primary_key=True)
+    state_key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    event_id: Mapped[str] = mapped_column(ID)
+    # Denormalised for membership queries ("which rooms is @u in?").
+    membership: Mapped[str | None] = mapped_column(String(32))
+
+
+class RoomMembership(Base):
+    """Every membership event, for history and sync (current state is above)."""
+
+    __tablename__ = "room_memberships"
+    __table_args__ = (Index("ix_room_memberships_user_room", "user_id", "room_id"),)
+
+    event_id: Mapped[str] = mapped_column(
+        ID, ForeignKey("events.event_id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[str] = mapped_column(ID)
+    room_id: Mapped[str] = mapped_column(ID, index=True)
+    sender: Mapped[str] = mapped_column(ID)
+    membership: Mapped[str] = mapped_column(String(32))
+
+
+# --- streams and federation keys ----------------------------------------------------
+
+
+class StreamPosition(Base):
+    """Counters for sync streams (events, receipts, to-device, device lists, ...)."""
+
+    __tablename__ = "stream_positions"
+
+    stream_name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    position: Mapped[int] = mapped_column(BigInteger, default=0)
+
+
+class RemoteServerKey(Base):
+    """Verify keys fetched from other servers (or a notary), with their validity."""
+
+    __tablename__ = "remote_server_keys"
+
+    server_name: Mapped[str] = mapped_column(String(255), primary_key=True)
+    key_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    verify_key: Mapped[str] = mapped_column(String(64))
+    valid_until_ts: Mapped[int] = mapped_column(BigInteger)
+    # Set when the key is an "old_verify_key" (expired but still valid for old events).
+    expired_ts: Mapped[int | None] = mapped_column(BigInteger)
+    fetched_from: Mapped[str] = mapped_column(String(255))
+    fetched_ts: Mapped[int] = mapped_column(BigInteger)
