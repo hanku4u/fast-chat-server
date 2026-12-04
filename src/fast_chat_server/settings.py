@@ -57,6 +57,13 @@ class AuthSettings(BaseModel):
     access_token_lifetime_seconds: int = 3600
 
 
+class MediaSettings(BaseModel):
+    store_path: Path = Path("media_store")
+    max_upload_bytes: int = 50 * 1024 * 1024
+    # Spec v1.11 deprecates unauthenticated /_matrix/media/v3/download; off by default.
+    allow_unauthenticated_download: bool = False
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="FCS_", env_nested_delimiter="__", extra="ignore", frozen=True
@@ -83,6 +90,7 @@ class Settings(BaseSettings):
     federation: FederationSettings = Field(default_factory=FederationSettings)
     cors: CorsSettings = Field(default_factory=CorsSettings)
     auth: AuthSettings = Field(default_factory=AuthSettings)
+    media: MediaSettings = Field(default_factory=MediaSettings)
 
     spec_versions: list[str] = Field(default_factory=lambda: list(DEFAULT_SPEC_VERSIONS))
     enable_docs: bool = False

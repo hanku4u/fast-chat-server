@@ -150,6 +150,8 @@ class Event(Base):
     outlier: Mapped[bool] = mapped_column(Boolean, default=False)
     rejected_reason: Mapped[str | None] = mapped_column(Text)
     redacted_by: Mapped[str | None] = mapped_column(ID)
+    # For state events: the state event this one replaced (clients get prev_content).
+    replaces_state: Mapped[str | None] = mapped_column(ID)
 
 
 class EventEdge(Base):
@@ -201,6 +203,74 @@ class RoomMembership(Base):
     room_id: Mapped[str] = mapped_column(ID, index=True)
     sender: Mapped[str] = mapped_column(ID)
     membership: Mapped[str] = mapped_column(String(32))
+
+
+class EventTxnId(Base):
+    """Client transaction IDs, for idempotent sends and ``unsigned.transaction_id``."""
+
+    __tablename__ = "event_txn_ids"
+
+    user_id: Mapped[str] = mapped_column(ID, primary_key=True)
+    device_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    txn_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    event_id: Mapped[str] = mapped_column(
+        ID, ForeignKey("events.event_id", ondelete="CASCADE"), index=True
+    )
+    created_ts: Mapped[int] = mapped_column(BigInteger)
+
+
+class RoomAlias(Base):
+    __tablename__ = "room_aliases"
+
+    room_alias: Mapped[str] = mapped_column(ID, primary_key=True)
+    room_id: Mapped[str] = mapped_column(ID, ForeignKey("rooms.room_id"), index=True)
+    creator: Mapped[str] = mapped_column(ID)
+
+
+class AccountData(Base):
+    """Global (room_id = '') and per-room account data."""
+
+    __tablename__ = "account_data"
+
+    user_id: Mapped[str] = mapped_column(ID, primary_key=True)
+    room_id: Mapped[str] = mapped_column(ID, primary_key=True)
+    type: Mapped[str] = mapped_column(String(255), primary_key=True)
+    content: Mapped[str] = mapped_column(Text)
+    stream_id: Mapped[int] = mapped_column(BigInteger, index=True)
+
+
+class Receipt(Base):
+    __tablename__ = "receipts"
+
+    room_id: Mapped[str] = mapped_column(ID, ForeignKey("rooms.room_id"), primary_key=True)
+    receipt_type: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ID, primary_key=True)
+    # '' for unthreaded receipts.
+    thread_id: Mapped[str] = mapped_column(ID, primary_key=True)
+    event_id: Mapped[str] = mapped_column(ID)
+    ts: Mapped[int] = mapped_column(BigInteger)
+    stream_id: Mapped[int] = mapped_column(BigInteger, index=True)
+
+
+class Filter(Base):
+    __tablename__ = "filters"
+
+    user_id: Mapped[str] = mapped_column(ID, primary_key=True)
+    filter_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    json: Mapped[str] = mapped_column(Text)
+
+
+class Media(Base):
+    __tablename__ = "media"
+
+    media_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    content_type: Mapped[str] = mapped_column(String(255))
+    upload_name: Mapped[str | None] = mapped_column(Text)
+    size: Mapped[int] = mapped_column(BigInteger)
+    sha256: Mapped[str] = mapped_column(String(64))
+    user_id: Mapped[str] = mapped_column(ID, index=True)
+    created_ts: Mapped[int] = mapped_column(BigInteger)
+    quarantined: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 # --- streams and federation keys ----------------------------------------------------
