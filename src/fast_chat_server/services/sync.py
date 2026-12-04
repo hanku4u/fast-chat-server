@@ -24,7 +24,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from fast_chat_server.errors import ErrCode, MatrixError
-from fast_chat_server.services.events import MAIN_STREAM, load_event_json
+from fast_chat_server.services.events import MAIN_STREAM, load_event_json, visible_event
 from fast_chat_server.services.serialize import EventSerializer, strip_state
 from fast_chat_server.storage.models import (
     AccountData,
@@ -218,7 +218,7 @@ class SyncService:
         self, session: AsyncSession, room_id: str, after: int | None, upto: int, limit: int
     ) -> tuple[list[Event], bool]:
         query = select(Event).where(
-            Event.room_id == room_id, Event.stream_ordering <= upto, Event.outlier.is_(False)
+            Event.room_id == room_id, Event.stream_ordering <= upto, visible_event()
         )
         if after is not None:
             query = query.where(Event.stream_ordering > after)
@@ -360,6 +360,10 @@ class SyncService:
     async def _invite_state(
         self, session: AsyncSession, room_id: str, invite_event: dict[str, Any]
     ) -> list[dict[str, Any]]:
+        remote_state = (invite_event.get("unsigned") or {}).get("invite_room_state")
+        if isinstance(remote_state, list):  # an invite from another server
+            stripped = [e for e in remote_state if isinstance(e, dict)]
+            return [*stripped, strip_state(invite_event)]
         state = await self.server.events.current_state(session, room_id)
         events = [strip_state(e) for (t, _), e in state.items() if t in INVITE_STATE_TYPES]
         sender_member = state.get(("m.room.member", invite_event["sender"]))
@@ -417,7 +421,7 @@ class SyncService:
         async with self.server.db.read() as session:
             cap = await self.visibility_cap(session, room_id, requester.user_id)
             current = await current_stream_position(session, MAIN_STREAM)
-            query = select(Event).where(Event.room_id == room_id, Event.outlier.is_(False))
+            query = select(Event).where(Event.room_id == room_id, visible_event())
             if cap is not None:
                 query = query.where(Event.stream_ordering <= cap)
             if direction == "b":
@@ -477,7 +481,7 @@ class SyncService:
                 raise MatrixError(404, ErrCode.NOT_FOUND, "Event not found")
             pos = target.stream_ordering
             before_n, after_n = limit // 2, limit - limit // 2
-            base = select(Event).where(Event.room_id == room_id, Event.outlier.is_(False))
+            base = select(Event).where(Event.room_id == room_id, visible_event())
             if cap is not None:
                 base = base.where(Event.stream_ordering <= cap)
             before = list(

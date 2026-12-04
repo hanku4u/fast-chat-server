@@ -127,6 +127,9 @@ class Room(Base):
     creator: Mapped[str | None] = mapped_column(ID)
     created_ts: Mapped[int] = mapped_column(BigInteger)
     is_public: Mapped[bool] = mapped_column(Boolean, default=False)
+    # State group holding the room's current (resolved) state. Null for rooms
+    # created before state groups existed; filled in on first use.
+    current_state_group: Mapped[int | None] = mapped_column(BigInteger)
 
 
 class Event(Base):
@@ -152,6 +155,11 @@ class Event(Base):
     redacted_by: Mapped[str | None] = mapped_column(ID)
     # For state events: the state event this one replaced (clients get prev_content).
     replaces_state: Mapped[str | None] = mapped_column(ID)
+    # The room state *before* this event (a state group). Null for outliers.
+    state_group: Mapped[int | None] = mapped_column(BigInteger)
+    # Accepted by its own state but not by the room's current state: stored,
+    # never shown to clients and never a forward extremity.
+    soft_failed: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class EventEdge(Base):
@@ -315,6 +323,52 @@ class AgentPendingApproval(Base):
     messages_json: Mapped[str] = mapped_column(Text)
     calls_json: Mapped[str] = mapped_column(Text)
     created_ts: Mapped[int] = mapped_column(BigInteger)
+
+
+# --- room state at events -----------------------------------------------------------
+
+
+class StateGroup(Base):
+    """A room state map, stored as a delta against ``prev_group`` (or in full when
+    ``prev_group`` is null). Immutable once written; chains stay short because a
+    full snapshot is written every ``SNAPSHOT_INTERVAL`` deltas."""
+
+    __tablename__ = "state_groups"
+
+    id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True
+    )
+    room_id: Mapped[str] = mapped_column(ID, index=True)
+    prev_group: Mapped[int | None] = mapped_column(BigInteger)
+    chain_length: Mapped[int] = mapped_column(Integer, default=0)
+    # JSON: [[type, state_key, event_id or null], ...] (null removes the key)
+    delta: Mapped[str] = mapped_column(Text)
+
+
+# --- federation ---------------------------------------------------------------------
+
+
+class FederationDestination(Base):
+    """Outbound progress per remote server: which local events it has received."""
+
+    __tablename__ = "federation_destinations"
+
+    destination: Mapped[str] = mapped_column(String(255), primary_key=True)
+    # Highest local stream position whose events were delivered (or skipped).
+    last_stream: Mapped[int] = mapped_column(BigInteger, default=0)
+    failures: Mapped[int] = mapped_column(Integer, default=0)
+    retry_after_ts: Mapped[int] = mapped_column(BigInteger, default=0)
+
+
+class FederationInboundTxn(Base):
+    """Transactions received from other servers, so retries get the same answer."""
+
+    __tablename__ = "federation_inbound_txns"
+
+    origin: Mapped[str] = mapped_column(String(255), primary_key=True)
+    txn_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    response: Mapped[str] = mapped_column(Text)
+    received_ts: Mapped[int] = mapped_column(BigInteger, index=True)
 
 
 # --- streams and federation keys ----------------------------------------------------

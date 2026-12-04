@@ -33,6 +33,7 @@ from fast_chat_server.core.auth_rules import get_user_power_level
 from fast_chat_server.core.ids import UserID
 from fast_chat_server.core.room_versions import get_room_version
 from fast_chat_server.errors import MatrixError
+from fast_chat_server.services.events import visible_event
 from fast_chat_server.services.serialize import EventSerializer
 from fast_chat_server.services.util import now_ms
 from fast_chat_server.storage.models import AgentPendingApproval, AgentRun, Event, User
@@ -309,6 +310,7 @@ class AgentRuntime:
                         .where(
                             Event.room_id == room_id,
                             Event.type == "m.room.message",
+                            visible_event(),
                             Event.stream_ordering <= trigger_row.stream_ordering,
                         )
                         .order_by(Event.stream_ordering.desc())

@@ -132,7 +132,10 @@ class RoomService:
         except InvalidIdError as exc:
             raise MatrixError(400, ErrCode.INVALID_PARAM, str(exc)) from None
         if parsed.server_name != self.server.settings.server_name:
-            raise MatrixError(404, ErrCode.NOT_FOUND, "Remote aliases need federation (Phase 2)")
+            if not self.server.federation.enabled:
+                raise MatrixError(404, ErrCode.NOT_FOUND, "Federation is disabled")
+            remote_id, _ = await self.server.federation.membership.resolve_remote_alias(alias)
+            return str(remote_id)
         room_id = (
             await session.execute(
                 select(RoomAliasRow.room_id).where(RoomAliasRow.room_alias == alias)
@@ -281,11 +284,30 @@ class RoomService:
         txn: TxnKey | None = None,
     ) -> dict[str, Any]:
         target_server = UserID.parse(target).server_name
-        if target_server != self.server.settings.server_name:
-            raise MatrixError(
-                400, ErrCode.UNRECOGNIZED, "Inviting remote users needs federation (Phase 2)"
+        remote = target_server != self.server.settings.server_name
+        if remote and not self.server.federation.enabled:
+            raise MatrixError(403, ErrCode.FORBIDDEN, "Federation is disabled on this server")
+        if remote and content["membership"] == "invite":
+            if not self.server.settings.federation.allows(target_server):
+                raise MatrixError(
+                    403, ErrCode.FORBIDDEN, f"Federation with {target_server} is not allowed"
+                )
+            room = await self.events.get_room(session, room_id)
+            version = get_room_version(room.room_version)
+            invited: dict[str, Any] = await self.events.create_event(
+                session,
+                room_id=room_id,
+                sender=sender,
+                event_type="m.room.member",
+                state_key=target,
+                content=content,
+                txn=txn,
+                cosign=lambda event, state: self.server.federation.membership.invite_remote(
+                    event, version, state
+                ),
             )
-        if content["membership"] in ("invite", "join"):
+            return invited
+        if content["membership"] in ("invite", "join") and not remote:
             exists = await session.get(User, target)
             if exists is None:
                 raise MatrixError(404, ErrCode.NOT_FOUND, f"Unknown user {target}")
@@ -300,16 +322,64 @@ class RoomService:
         )
         return event
 
-    async def join(self, user_id: str, room_id_or_alias: str) -> str:
+    async def _remote_join_servers(
+        self, user_id: str, room_id: str, servers: list[str]
+    ) -> list[str] | None:
+        """Servers to join through if this server isn't in the room, else None."""
+        local = self.server.settings.server_name
+        async with self.server.db.read() as session:
+            room = await session.get(Room, room_id)
+            if room is not None and await self.server.federation.membership.local_users_joined(
+                session, room_id
+            ):
+                return None
+            invite = None
+            if room is not None:
+                invite = (await self.events.current_state(session, room_id)).get(
+                    ("m.room.member", user_id)
+                )
+        candidates = list(servers)
+        if invite is not None and invite["content"].get("membership") == "invite":
+            candidates.append(UserID.parse(invite["sender"]).server_name)
+        candidates.append(RoomID.parse(room_id).server_name)
+        remote = [s for s in dict.fromkeys(candidates) if s != local]
+        if not remote or not self.server.federation.enabled:
+            return None if room is not None else []
+        return remote
+
+    async def join(
+        self, user_id: str, room_id_or_alias: str, servers: list[str] | None = None
+    ) -> str:
+        servers = list(servers or [])
+        room_id = room_id_or_alias
+        if room_id_or_alias.startswith("#"):
+            try:
+                alias = RoomAlias.parse(room_id_or_alias)
+            except InvalidIdError as exc:
+                raise MatrixError(400, ErrCode.INVALID_PARAM, str(exc)) from None
+            if (
+                alias.server_name != self.server.settings.server_name
+                and self.server.federation.enabled
+            ):
+                (
+                    room_id,
+                    alias_servers,
+                ) = await self.server.federation.membership.resolve_remote_alias(room_id_or_alias)
+                servers += alias_servers
+        else:
+            try:
+                RoomID.parse(room_id)
+            except InvalidIdError as exc:
+                raise MatrixError(400, ErrCode.INVALID_PARAM, str(exc)) from None
+        if not room_id.startswith("#"):
+            remote = await self._remote_join_servers(user_id, room_id, servers)
+            if remote == []:
+                raise MatrixError(404, ErrCode.NOT_FOUND, "Room not found")
+            if remote:
+                return await self.server.federation.membership.join_remote(user_id, room_id, remote)
         async with self.server.transaction() as session:
-            room_id = room_id_or_alias
-            if room_id_or_alias.startswith("#"):
-                room_id = await self.resolve_alias(session, room_id_or_alias)
-            else:
-                try:
-                    RoomID.parse(room_id)
-                except InvalidIdError as exc:
-                    raise MatrixError(400, ErrCode.INVALID_PARAM, str(exc)) from None
+            if room_id.startswith("#"):
+                room_id = await self.resolve_alias(session, room_id)
             room = await self.events.get_room(session, room_id)
             state = await self.events.current_state(session, room_id)
             current = state.get(("m.room.member", user_id))
@@ -372,6 +442,11 @@ class RoomService:
         reason: str | None = None,
         is_direct: bool = False,
     ) -> None:
+        if membership == "leave" and sender == target and self.server.federation.enabled:
+            servers = await self._remote_join_servers(sender, room_id, [])
+            if servers:  # an invite to a room this server isn't in: reject it remotely
+                await self.server.federation.membership.leave_remote(sender, room_id, servers)
+                return
         async with self.server.transaction() as session:
             content: dict[str, Any] = {"membership": membership}
             if reason:

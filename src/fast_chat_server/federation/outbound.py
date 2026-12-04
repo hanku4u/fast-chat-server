@@ -1,0 +1,268 @@
+"""Delivering local events and EDUs to other servers.
+
+Progress is durable: ``federation_destinations.last_stream`` records the local
+stream position each server has received. After a restart, or when a server
+comes back, its worker sends every local event it missed (in rooms the server
+takes part in), in order, in transactions of up to 50 PDUs. Typing and
+receipt EDUs are best effort and kept in memory only.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections import defaultdict, deque
+from typing import TYPE_CHECKING, Any
+
+from sqlalchemy import or_, select
+
+from fast_chat_server.core.ids import UserID
+from fast_chat_server.federation.client import FederationError, q
+from fast_chat_server.services.events import load_event_json, pdu_without_id
+from fast_chat_server.services.util import now_ms
+from fast_chat_server.storage.models import (
+    CurrentStateEvent,
+    Event,
+    FederationDestination,
+    RoomMembership,
+)
+
+if TYPE_CHECKING:
+    from fast_chat_server.app import MatrixServer
+
+logger = logging.getLogger(__name__)
+
+MAX_PDUS = 50
+MAX_EDUS = 100
+
+
+def server_of(user_id: str) -> str:
+    return UserID.parse(user_id).server_name
+
+
+class OutboundSender:
+    def __init__(self, server: MatrixServer) -> None:
+        self.server = server
+        self._wakeups: dict[str, asyncio.Event] = {}
+        self._workers: dict[str, asyncio.Task[None]] = {}
+        self._edus: defaultdict[str, deque[dict[str, Any]]] = defaultdict(lambda: deque(maxlen=500))
+        self._txn_counter = int(time.time() * 1000)
+        self._running = False
+        self._tasks: set[asyncio.Task[None]] = set()
+
+    def _spawn(self, coro: Any) -> None:
+        task = asyncio.create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    @property
+    def local(self) -> str:
+        return self.server.settings.server_name
+
+    async def start(self) -> None:
+        self._running = True
+        async with self.server.db.read() as session:
+            rows = await session.execute(select(FederationDestination.destination))
+            for destination in rows.scalars():
+                self._ensure_worker(destination)
+
+    async def stop(self) -> None:
+        self._running = False
+        for task in [*self._workers.values(), *self._tasks]:
+            task.cancel()
+        await asyncio.gather(*self._workers.values(), *self._tasks, return_exceptions=True)
+        self._workers.clear()
+
+    async def wait_idle(self, timeout: float = 10.0) -> None:
+        """Tests: wait until every destination has caught up or is backing off."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self._tasks:
+                await asyncio.gather(*list(self._tasks), return_exceptions=True)
+                continue
+            busy = [d for d, e in self._wakeups.items() if e.is_set()]
+            busy += [d for d in self._edus if self._edus[d]]
+            if not busy:
+                return
+            await asyncio.sleep(0.01)
+        raise TimeoutError("federation sender still busy")
+
+    # --- destinations ------------------------------------------------------------------
+
+    async def servers_in_room(self, session: Any, room_id: str) -> set[str]:
+        rows = await session.execute(
+            select(CurrentStateEvent.state_key).where(
+                CurrentStateEvent.room_id == room_id,
+                CurrentStateEvent.type == "m.room.member",
+                CurrentStateEvent.membership == "join",
+            )
+        )
+        return {server_of(u) for u in rows.scalars()} - {self.local}
+
+    def _ensure_worker(self, destination: str) -> None:
+        if not self._running or not self.server.settings.federation.allows(destination):
+            return
+        wake = self._wakeups.setdefault(destination, asyncio.Event())
+        wake.set()
+        task = self._workers.get(destination)
+        if task is None or task.done():
+            self._workers[destination] = asyncio.create_task(self._worker(destination))
+
+    def on_event(self, event: dict[str, Any]) -> None:
+        """Event listener: a local event was persisted."""
+        if not self._running or server_of(event["sender"]) != self.local:
+            return
+        self._spawn(self._route(event))
+
+    async def _route(self, event: dict[str, Any]) -> None:
+        try:
+            async with self.server.db.read() as session:
+                destinations = await self.servers_in_room(session, event["room_id"])
+                row = await session.get(Event, event["event_id"])
+                position = row.stream_ordering if row else 0
+            if event["type"] == "m.room.member" and event.get("state_key"):
+                # The target learns about kicks and bans even though it has left.
+                destinations.add(server_of(event["state_key"]))
+            destinations.discard(self.local)
+            for destination in destinations:
+                await self._register(destination, position - 1)
+                self._ensure_worker(destination)
+        except Exception:
+            logger.exception("routing %s failed", event.get("event_id"))
+
+    async def _register(self, destination: str, start_after: int) -> None:
+        async with self.server.db.read() as session:
+            exists = await session.get(FederationDestination, destination)
+        if exists is None:
+            async with self.server.transaction() as session:
+                if await session.get(FederationDestination, destination) is None:
+                    session.add(
+                        FederationDestination(
+                            destination=destination,
+                            last_stream=start_after,
+                            failures=0,
+                            retry_after_ts=0,
+                        )
+                    )
+
+    def send_edu(self, room_id: str, edu_type: str, content: dict[str, Any]) -> None:
+        if not self._running:
+            return
+        self._spawn(self._queue_edu(room_id, {"edu_type": edu_type, "content": content}))
+
+    async def _queue_edu(self, room_id: str, edu: dict[str, Any]) -> None:
+        async with self.server.db.read() as session:
+            destinations = await self.servers_in_room(session, room_id)
+        for destination in destinations:
+            self._edus[destination].append(edu)
+            self._ensure_worker(destination)
+
+    # --- delivery ----------------------------------------------------------------------
+
+    async def _pending_pdus(self, destination: str, after: int) -> tuple[list[dict[str, Any]], int]:
+        """Local events after ``after`` in rooms ``destination`` takes part in."""
+        suffix = f":{destination}"
+        async with self.server.db.read() as session:
+            rooms = select(CurrentStateEvent.room_id).where(
+                CurrentStateEvent.type == "m.room.member",
+                CurrentStateEvent.membership == "join",
+                CurrentStateEvent.state_key.endswith(suffix),
+            )
+            targeted = select(RoomMembership.event_id).where(
+                RoomMembership.user_id.endswith(suffix)
+            )
+            rows = (
+                (
+                    await session.execute(
+                        select(Event)
+                        .where(
+                            Event.stream_ordering > after,
+                            Event.sender.endswith(f":{self.local}"),
+                            Event.outlier.is_(False),
+                            Event.rejected_reason.is_(None),
+                            or_(Event.room_id.in_(rooms), Event.event_id.in_(targeted)),
+                        )
+                        .order_by(Event.stream_ordering)
+                        .limit(MAX_PDUS)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if len(rows) < MAX_PDUS:
+                from fast_chat_server.services.events import MAIN_STREAM
+                from fast_chat_server.storage.streams import current_stream_position
+
+                last = await current_stream_position(session, MAIN_STREAM)
+            else:
+                last = rows[-1].stream_ordering
+        pdus = [pdu_without_id(load_event_json(r.json, r.event_id)) for r in rows]
+        return pdus, last
+
+    async def _worker(self, destination: str) -> None:
+        wake = self._wakeups[destination]
+        settings = self.server.settings.federation
+        while self._running:
+            await wake.wait()
+            async with self.server.db.read() as session:
+                state = await session.get(FederationDestination, destination)
+            if state is None:
+                await self._register(destination, 0)
+                continue
+            delay = (state.retry_after_ts - now_ms()) / 1000
+            if delay > 0:
+                await asyncio.sleep(delay)
+            pdus, last = await self._pending_pdus(destination, state.last_stream)
+            edus: list[dict[str, Any]] = []
+            while self._edus[destination] and len(edus) < MAX_EDUS:
+                edus.append(self._edus[destination].popleft())
+            if not pdus and not edus:
+                if last > state.last_stream:
+                    await self._record(destination, last=last)
+                wake.clear()
+                continue
+            self._txn_counter += 1
+            try:
+                await self.server.federation.client.put_json(
+                    destination,
+                    f"/_matrix/federation/v1/send/{q(str(self._txn_counter))}",
+                    {
+                        "origin": self.local,
+                        "origin_server_ts": now_ms(),
+                        "pdus": pdus,
+                        "edus": edus,
+                    },
+                )
+            except FederationError as exc:
+                failures = state.failures + 1
+                backoff = min(
+                    settings.retry_initial_seconds * 2 ** (failures - 1), settings.retry_max_seconds
+                )
+                logger.warning(
+                    "sending to %s failed (%s); retry in %.0fs", destination, exc, backoff
+                )
+                await self._record(
+                    destination, failures=failures, retry_after=now_ms() + int(backoff * 1000)
+                )
+                continue
+            await self._record(destination, last=last, failures=0, retry_after=0)
+
+    async def _record(
+        self,
+        destination: str,
+        *,
+        last: int | None = None,
+        failures: int | None = None,
+        retry_after: int | None = None,
+    ) -> None:
+        async with self.server.transaction() as session:
+            row = await session.get(FederationDestination, destination)
+            if row is None:
+                return
+            if last is not None:
+                row.last_stream = max(row.last_stream, last)
+            if failures is not None:
+                row.failures = failures
+            if retry_after is not None:
+                row.retry_after_ts = retry_after

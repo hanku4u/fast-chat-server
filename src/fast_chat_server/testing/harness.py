@@ -115,6 +115,66 @@ class MatrixTestClient:
         return await self.get("/v3/sync", params=query)
 
 
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _deep_merge(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+class RoutingTransport(httpx.AsyncBaseTransport):
+    """Sends each request to the in-process app registered for its host name."""
+
+    def __init__(self) -> None:
+        self.routes: dict[str, httpx.AsyncBaseTransport] = {}
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        transport = self.routes.get(request.url.host)
+        if transport is None:
+            raise httpx.ConnectError(f"no test server for {request.url.host}", request=request)
+        return await transport.handle_async_request(request)
+
+
+class FederationNetwork:
+    """Several in-process homeservers that federate with each other.
+
+        net = FederationNetwork()
+        async with net.homeserver("eng.corp.example") as eng, \
+                   net.homeserver("sales.corp.example") as sales:
+            ...
+            await net.settle()   # wait for federation traffic to finish
+
+    Servers find each other through ``/.well-known/matrix/server`` like real ones.
+    All of them share one mock GitLab (users can log in to any of them).
+    """
+
+    __test__ = False
+
+    def __init__(self, users: list[MockUser] | None = None) -> None:
+        self.transport = RoutingTransport()
+        self.oidc_app = create_mock_oidc_app(ISSUER, users=users)
+        self.transport.routes[httpx.URL(ISSUER).host] = httpx.ASGITransport(app=self.oidc_app)
+        self.servers: list[TestHomeserver] = []
+
+    def homeserver(self, server_name: str, **kwargs: Any) -> TestHomeserver:
+        kwargs.setdefault("federation", {"mode": "open"})
+        hs = TestHomeserver(server_name=server_name, network=self, **kwargs)
+        self.transport.routes[server_name] = httpx.ASGITransport(app=hs.app)
+        self.servers.append(hs)
+        return hs
+
+    async def settle(self, timeout: float = 10.0) -> None:
+        """Wait until no server has federation or agent work in flight."""
+        for _ in range(3):
+            for hs in self.servers:
+                if hs.server.started:
+                    await hs.server.federation.outbound.wait_idle(timeout)
+                    await hs.agents_idle(timeout)
+
+
 class TestHomeserver:
     """Starts a MatrixServer (installed into a host FastAPI app) and a mock GitLab."""
 
@@ -122,14 +182,21 @@ class TestHomeserver:
 
     def __init__(
         self,
-        database_url: str = "sqlite+aiosqlite:///:memory:",
+        database_url: str | None = None,
         users: list[MockUser] | None = None,
         agents: list[Any] | None = None,
+        server_name: str = SERVER_NAME,
+        network: FederationNetwork | None = None,
         **settings: Any,
     ) -> None:
-        self.oidc_app = create_mock_oidc_app(ISSUER, users=users)
+        self.server_name = server_name
+        self.oidc_app = (
+            network.oidc_app if network is not None else create_mock_oidc_app(ISSUER, users=users)
+        )
+        if database_url is None:
+            database_url = f"sqlite+aiosqlite:///{tempfile.mkdtemp(prefix='fcs-db-')}/fcs.db"
         base: dict[str, Any] = {
-            "server_name": SERVER_NAME,
+            "server_name": server_name,
             "database_url": database_url,
             "signing_key": SigningKey.generate("test").to_line(),
             "auth": {
@@ -144,15 +211,12 @@ class TestHomeserver:
             },
             "media": {"store_path": tempfile.mkdtemp(prefix="fcs-media-")},
         }
-        for key, value in settings.items():
-            if isinstance(value, dict) and isinstance(base.get(key), dict):
-                base[key] = {**base[key], **value}
-            else:
-                base[key] = value
+        base = _deep_merge(base, settings)
         self.settings = Settings(**base)
-        self.server = MatrixServer(
-            self.settings, http_transport=httpx.ASGITransport(app=self.oidc_app)
+        transport: httpx.AsyncBaseTransport = (
+            network.transport if network is not None else httpx.ASGITransport(app=self.oidc_app)
         )
+        self.server = MatrixServer(self.settings, http_transport=transport)
         for agent in agents or []:
             self.server.agents.register(agent)
         self.app = FastAPI()
@@ -168,7 +232,7 @@ class TestHomeserver:
         await self._stack.enter_async_context(LifespanManager(self.app))
         self.http = await self._stack.enter_async_context(
             httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=self.app), base_url=f"https://{SERVER_NAME}"
+                transport=httpx.ASGITransport(app=self.app), base_url=f"https://{self.server_name}"
             )
         )
         return self

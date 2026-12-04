@@ -25,6 +25,12 @@ class FederationSettings(BaseModel):
     allowlist: list[str] = Field(default_factory=list)
     # Value for /.well-known/matrix/server ("m.server"). Defaults to <server_name>:443.
     public_host: str | None = None
+    # Static routes, server name → base URL (e.g. {"sales.corp.example":
+    # "https://matrix.sales.corp.example:8448"}). Skips discovery for those servers.
+    servers: dict[str, str] = Field(default_factory=dict)
+    # Seconds between retries to an unreachable server start at this and double.
+    retry_initial_seconds: float = 5.0
+    retry_max_seconds: float = 3600.0
 
     @field_validator("allowlist")
     @classmethod
@@ -32,6 +38,11 @@ class FederationSettings(BaseModel):
         for name in names:
             parse_server_name(name)
         return names
+
+    def allows(self, server_name: str) -> bool:
+        if self.mode == "disabled":
+            return False
+        return self.mode == "open" or server_name in self.allowlist
 
 
 class CorsSettings(BaseModel):

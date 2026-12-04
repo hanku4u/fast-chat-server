@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Query
 from sqlalchemy import func, select
@@ -31,9 +31,15 @@ async def create_room(server: Server, requester: Auth, body: Body) -> dict[str, 
 
 @router.post("/join/{room_id_or_alias}")
 async def join_by_id_or_alias(
-    server: Server, requester: Auth, room_id_or_alias: str, body: Body
+    server: Server,
+    requester: Auth,
+    room_id_or_alias: str,
+    body: Body,
+    server_name: Annotated[list[str] | None, Query()] = None,
+    via: Annotated[list[str] | None, Query()] = None,
 ) -> dict[str, Any]:
-    return {"room_id": await server.rooms.join(requester.user_id, room_id_or_alias)}
+    servers = [*(via or []), *(server_name or [])]
+    return {"room_id": await server.rooms.join(requester.user_id, room_id_or_alias, servers)}
 
 
 @router.post("/rooms/{room_id}/join")

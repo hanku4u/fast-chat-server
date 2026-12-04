@@ -48,13 +48,19 @@ class TypingTracker:
         self._room_serial[room_id] = self.serial
         await self.server.notifier.wake()
 
-    async def set_typing(self, room_id: str, user_id: str, typing: bool, timeout_ms: int) -> None:
+    async def set_typing(
+        self, room_id: str, user_id: str, typing: bool, timeout_ms: int, *, remote: bool = False
+    ) -> None:
         users = self._rooms.setdefault(room_id, {})
         if typing:
             users[user_id] = now_ms() + min(timeout_ms, MAX_TYPING_TIMEOUT_MS)
         elif users.pop(user_id, None) is None:
             return
         await self._changed(room_id)
+        if not remote and self.server.federation.enabled:
+            self.server.federation.outbound.send_edu(
+                room_id, "m.typing", {"room_id": room_id, "user_id": user_id, "typing": typing}
+            )
 
     def typing_users(self, room_id: str) -> list[str]:
         now = now_ms()
@@ -120,7 +126,14 @@ class UserDataService:
         return json.loads(raw) if raw is not None else None
 
     async def set_receipt(
-        self, room_id: str, user_id: str, receipt_type: str, event_id: str, thread_id: str = ""
+        self,
+        room_id: str,
+        user_id: str,
+        receipt_type: str,
+        event_id: str,
+        thread_id: str = "",
+        *,
+        remote: bool = False,
     ) -> None:
         async with self.server.transaction() as session:
             stream = await allocate_stream_positions(session, MAIN_STREAM)
@@ -144,3 +157,12 @@ class UserDataService:
                 )
             )
             request_wake(session)
+        if not remote and receipt_type == "m.read" and self.server.federation.enabled:
+            data: dict[str, Any] = {"ts": now_ms()}
+            if thread_id:
+                data["thread_id"] = thread_id
+            self.server.federation.outbound.send_edu(
+                room_id,
+                "m.receipt",
+                {room_id: {"m.read": {user_id: {"event_ids": [event_id], "data": data}}}},
+            )

@@ -42,8 +42,10 @@ class Database:
 
         kwargs: dict[str, Any] = {"echo": echo}
         if self.is_sqlite:
-            if self.url.database in (None, "", ":memory:"):
+            if self.in_memory:
                 # One shared connection, or every session sees a different empty DB.
+                # Sessions then share a transaction too, so all of them (reads
+                # included) take the lock: in-memory SQLite is for experiments only.
                 kwargs["poolclass"] = StaticPool
                 kwargs["connect_args"] = {"check_same_thread": False}
         else:
@@ -56,6 +58,10 @@ class Database:
         self._write_lock = asyncio.Lock() if self.is_sqlite else None
 
     @property
+    def in_memory(self) -> bool:
+        return self.is_sqlite and self.url.database in (None, "", ":memory:")
+
+    @property
     def is_sqlite(self) -> bool:
         return self.dialect == "sqlite"
 
@@ -66,6 +72,10 @@ class Database:
     @asynccontextmanager
     async def read(self) -> AsyncIterator[AsyncSession]:
         """A session for queries. Don't write through it."""
+        if self.in_memory and self._write_lock is not None and not self._write_lock.locked():
+            async with self._write_lock, self._sessions() as session:
+                yield session
+            return
         async with self._sessions() as session:
             yield session
 

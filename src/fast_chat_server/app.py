@@ -42,10 +42,12 @@ from fast_chat_server.api.client import misc as client_misc
 from fast_chat_server.api.client import rooms as client_rooms
 from fast_chat_server.api.client import sync as client_sync
 from fast_chat_server.api.client import versions as client_versions
+from fast_chat_server.api.federation import server as federation_server
 from fast_chat_server.api.federation import version as federation_version
 from fast_chat_server.bus import Bus, create_bus
 from fast_chat_server.core.signing import SigningKey, load_or_create_signing_key, sign_json
 from fast_chat_server.errors import install_error_handlers
+from fast_chat_server.federation.service import FederationService
 from fast_chat_server.services.auth import AuthService
 from fast_chat_server.services.ephemeral import TypingTracker, UserDataService
 from fast_chat_server.services.events import NEW_EVENTS_KEY, EventService
@@ -53,6 +55,7 @@ from fast_chat_server.services.media import MediaService
 from fast_chat_server.services.notifier import StreamNotifier, wake_requested
 from fast_chat_server.services.rooms import RoomService
 from fast_chat_server.services.sso import SsoService
+from fast_chat_server.services.state import StateStore
 from fast_chat_server.services.sync import SyncService
 from fast_chat_server.settings import Settings
 from fast_chat_server.storage import Database
@@ -101,6 +104,8 @@ class MatrixServer:
         self._http: httpx.AsyncClient | None = None
         self._notifier: StreamNotifier | None = None
         self.events = EventService(self)
+        self.state = StateStore(self)
+        self.federation = FederationService(self)
         self.auth = AuthService(self)
         self.sso = SsoService(self)
         self.rooms = RoomService(self)
@@ -183,6 +188,8 @@ class MatrixServer:
         if wake_requested(session):
             await self.notifier.wake()
         for event in session.info.get(NEW_EVENTS_KEY, ()):
+            if self.federation.enabled:
+                self.federation.outbound.on_event(event)
             for listener in self._event_listeners:
                 try:
                     listener(event)
@@ -205,6 +212,7 @@ class MatrixServer:
         self._notifier = StreamNotifier(bus)
         await self._notifier.start()
         await self.typing.start()
+        await self.federation.start()
         for hook in self._startup_hooks:
             await hook(self)
         logger.info(
@@ -218,6 +226,7 @@ class MatrixServer:
     async def shutdown(self) -> None:
         for hook in reversed(self._shutdown_hooks):
             await hook(self)
+        await self.federation.stop()
         await self.typing.stop()
         if self._notifier is not None:
             await self._notifier.stop()
@@ -322,10 +331,17 @@ class MatrixServer:
                 ("/_matrix/key", self._subapp("keys", key_api.router, cors_origins=None)),
                 (
                     "/_matrix/federation",
-                    self._subapp("Server-Server API", federation_version.router, cors_origins=None),
+                    self._subapp("Server-Server API", self._federation_router(), cors_origins=None),
                 ),
             ]
         return mounts
+
+    @staticmethod
+    def _federation_router() -> APIRouter:
+        router = APIRouter()
+        router.include_router(federation_version.router)
+        router.include_router(federation_server.router)
+        return router
 
     def _claim(self, mode: str) -> None:
         if self._mode is not None:
