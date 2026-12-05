@@ -63,7 +63,8 @@ Streams in use:
 | `backfill` | `federation/backfill.py` | Stored as negative `stream_ordering` (`-(top - i)`), so backfilled events sort before everything else and never appear in incremental `/sync` |
 
 Typing is not a stream: it is an in-memory serial on `TypingTracker`
-(`services/ephemeral.py`).
+(`services/ephemeral.py`). `federation/outbound.py` reads the `main` position
+to record what each destination has received (see `federation.md`).
 
 ## EventService (`services/events.py`)
 
@@ -177,8 +178,13 @@ and rewrites only the changed and removed rows of `current_state_events`.
 `target.redacted_by` if the target exists, is in the same room, is not already
 redacted, and `redaction_allowed()` holds: the redaction's sender is on the same
 server as the target's sender (the spec trusts a server with its own users'
-events), or has at least the room's `redact` power level. The stored JSON is never rewritten: redaction is applied
-when serialising (`core/redaction.py`, `redact_event()`).
+events), or has at least the room's `redact` power level. The stored JSON is
+never rewritten: redaction is applied when serialising (`core/redaction.py`,
+`redact_event()`).
+
+Backfilled redactions go through the same `_apply_redaction()`, with the
+redaction's own auth events as the state (`federation/backfill.py`,
+`_apply_redactions`).
 
 The client endpoint (`PUT /rooms/{roomId}/redact/{eventId}/{txnId}`) is
 stricter: `client_may_redact()` lets a user redact their own events, or others'
@@ -221,14 +227,17 @@ the cache never needs invalidation.
   `current_state_events` on first use (rooms created before state groups
   existed).
 - `before(session, event_id)`: state before the event, or `None` (outliers).
-- `after(session, event_id)`: state before plus the event itself if it is an
-  accepted state event; `None` if unknown.
+- `after(session, event_id)`: state before plus the event itself if it is a
+  state event that was not rejected (soft-failed ones count); `None` if the
+  event is unknown or an outlier.
 - `event_map(session, ids)`: the events plus their full auth chains, and the set
   of rejected ones; input to state resolution.
 - `resolve(session, version, state_sets)`: deduplicates the sets; one unique set
   is returned as-is, otherwise `core.state_res.resolve_state()` runs.
 
-`state_after(event, before)` is a pure helper with the same logic as `after()`.
+`state_after(event, before)` is a pure helper: `before` plus the event if it
+has a `state_key` (no rejection check). `federation/inbound.py` uses it for
+state fetched from another server.
 
 ## EventSerializer (`services/serialize.py`)
 
@@ -369,8 +378,9 @@ database to read the event.
   idempotency, long-poll wake-up and timeout, redaction, pagination, profile
   changes as member events.
 - `tests/unit/core/`: auth rules, redaction algorithm, signing spec vectors,
-  state resolution.
+  state resolution, non-strict canonical JSON in room versions 1–5.
 - `tests/unit/storage/test_storage.py`, `tests/unit/test_bus.py`: storage and bus
   backends.
 - `tests/integration/test_federation*.py`: `persist_federated`, state resolution
-  and backfill over federation.
+  and backfill over federation; `test_federation_fixes.py` also covers
+  extremities beyond `MAX_PREV_EVENTS` and redactions by the sender's server.

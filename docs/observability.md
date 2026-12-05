@@ -95,7 +95,7 @@ HTTP and federation duration histograms use buckets 5 ms to 60 s
 | `fcs_http_*` | `ObservabilityMiddleware` | see [the middleware](#observabilitymiddleware) |
 | `fcs_events_persisted_total` | `services/events.py` (`create_event`: `local`; `persist_federated`: `federation`), `federation/backfill.py` (`_store_one`: `backfill`) | `type`: one of `m.room.message`, `m.room.member`, `m.reaction`, `m.room.redaction`, `m.room.encrypted`, `m.room.create`, `m.room.power_levels`, `m.room.name`, `m.room.topic`, else `other_state` or `other` (`event_type_label`) |
 | `fcs_federation_outgoing_*` | `federation/client.py` (every signed or unsigned request to another server) | `endpoint`: the first four path segments (`endpoint_label`, e.g. `/_matrix/federation/v1/send`); `result`: the HTTP status code as a string, or `error` if no response was received |
-| `fcs_federation_pdus_received_total` | `api/federation/server.py` (`/send` transactions) | `result`: `accepted` or `rejected` (`PduError`/`SignatureError`). PDUs for rooms the server is not in are dropped without being counted |
+| `fcs_federation_pdus_received_total` | `api/federation/server.py` (`/send` transactions) | `result`: `accepted` or `rejected` (`PduError`/`SignatureError`). PDUs for rooms the server is not in, or that an admin shut down (`accepts_pdus_for`), are dropped without being counted |
 | `fcs_federation_pdus_sent_total`, `fcs_federation_edus_sent_total` | `federation/outbound.py`, after a successful `/send` transaction | |
 | `fcs_federation_destination_backing_off` | `federation/outbound.py` | 1 after a failed transaction, 0 after a successful one |
 | `fcs_agent_*` | `agents/runtime.py`, `_finish_run` | `agent`: the agent's user ID; `status`: `done` or `error`; `kind`: `input` or `output` |
@@ -333,5 +333,10 @@ parses it with `prometheus_client.parser`. Traces are captured with an
 | `test_metrics_off_by_default` | 404 when metrics are disabled |
 | `test_trace_crosses_servers` | Two federated servers: one trace across the outgoing request, the remote server span and `federation.handle_pdu`; federation metrics; `backing_off` going to 1 during a partition and back to 0 |
 | `test_agent_metrics_and_spans` | Agent run, duration and token metrics; agent spans exist; message content absent from spans by default |
+| `test_event_counter_skips_rejected_and_duplicate_events` | `fcs_events_persisted_total`: a rejected federated event is not counted; backfilling a stored event does not count it again |
+
+`tests/integration/test_agents_fixes.py::test_approval_runs_are_counted_once_without_the_wait`
+covers `fcs_agent_approval_requests_total` and the run counter and duration
+for a run that paused for approval.
 
 Multiprocess mode and the `otlp`/`console` exporters are not covered by tests.

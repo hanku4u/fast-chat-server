@@ -53,8 +53,10 @@ path, `preview_url` (both prefixes), asynchronous upload (`POST
    the database insert) leaves no file behind.
 
 It returns `mxc://{server_name}/{media_id}`, which the endpoint returns as
-`content_uri`. The quota is approximate under concurrency: two uploads that
-start together both see the same usage.
+`content_uri`. The quota is the sum of `size` over all of the user's `media`
+rows, quarantined ones included; media deleted by an admin no longer counts.
+It is approximate under concurrency: two uploads that start together both see
+the same usage.
 
 ### Download and thumbnail
 
@@ -129,6 +131,9 @@ URI. `GET /_fcs/admin/v1/server` reports the total media count and bytes.
 - `tests/integration/test_rooms.py::test_media`: upload via the legacy path,
   authenticated download (content and `Content-Type`), 401 without a token, 404
   on the legacy download with the default settings, 404 for `..%2F..%2Fetc`.
+- `tests/integration/test_api_ops_fixes.py`: `test_failed_upload_leaves_no_file`
+  (a failed database insert leaves nothing on disk) and `test_media_quota`
+  (413 once `max_bytes_per_user` would be passed).
 - `tests/integration/test_admin.py::test_media_admin`: listing, quarantine and
   unquarantine (download 404/200), deletion removes the row and the file.
 - `tests/e2e/js/e2e.mjs`: `uploadContent` and an authenticated download with

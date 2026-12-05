@@ -52,7 +52,8 @@ List endpoints take `limit` and `from`:
 
 - `limit`: integer, default 100, clamped to 1..500 (`MAX_PAGE`).
 - `from`: integer offset, default 0, must be >= 0 (a negative value gives
-  `400 M_INVALID_PARAM`).
+  `400 M_INVALID_PARAM`). A non-integer `limit` or `from` also gives `400
+  M_INVALID_PARAM`.
 
 The service fetches `limit + 1` rows. If there are more rows than `limit`, the
 response contains `next_from` (= `from + limit`). Pass it as `from` for the next
@@ -113,7 +114,8 @@ room ID, media ID or destination).
 #### `GET /users?limit=&from=&search=&deactivated=`
 
 All users on this server (people and agents), ordered by user ID. `search` is a
-case-insensitive substring match on user ID or display name. `deactivated`
+case-insensitive substring match on user ID or display name (`%` and `_` match
+themselves, here and in room search). `deactivated`
 filters by status. Response: `{"users": [User, ...], "next_from"?: int}` where
 `User` is:
 
@@ -172,9 +174,10 @@ calls `logout_all` (tokens, refresh tokens and devices are deleted). Response:
 
 #### `GET /rooms?limit=&from=&search=`
 
-Rooms known to this server, newest first (`created_ts` descending). `search` is a
-case-insensitive substring match on the room ID, or on the raw JSON of the
-current `m.room.name` and `m.room.canonical_alias` events. Response:
+Rooms known to this server, newest first (`created_ts` descending, then room
+ID). `search` is a case-insensitive substring match on the room ID, the
+current `m.room.name` `name` or the current `m.room.canonical_alias` `alias`
+(only those values, not the rest of the event JSON). Response:
 `{"rooms": [RoomSummary, ...], "next_from"?: int}`:
 
 ```json
@@ -239,6 +242,7 @@ called from:
 | `RoomService.change_membership` for `invite`, `join`, `knock` | No invites into or knocks on the room |
 | `MembershipHandler.on_invite` (`federation/membership.py`) | Invites from other servers to local users are refused |
 | `MembershipHandler.make_membership` for `make_join` | Remote users can't join through this server (`make_leave` is allowed) |
+| `MembershipHandler.send_membership` for `send_join` | The same, for a server that skips `make_join` and builds the event itself |
 
 Leaving is always allowed. Sending messages is not checked, but after a
 shutdown there are no local members left to send.
@@ -388,8 +392,6 @@ In the Docker Compose stack there is no prefix: use
 - Quarantine hides media from download but keeps the file; deleting removes the
   file but leaves references in events.
 - Paging is offset based and not stable under concurrent changes.
-- `search` on users and rooms uses `LIKE`; `%` and `_` in the search text act as
-  wildcards.
 - `retry` wakes the outbound sender of the process that handled the request
   only. Senders in other worker processes finish their current backoff wait
   before they re-read the destination row.

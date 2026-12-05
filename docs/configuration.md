@@ -57,6 +57,10 @@ environment only.
 - `public_baseurl` has its trailing slash removed.
 - `default_room_version` must be in `CREATABLE_ROOM_VERSIONS`.
 - `federation.allowlist` entries must each be valid server names.
+- `old_verify_keys`: each `key` must be a valid ed25519 public key for its key
+  ID.
+- `auth.sso_redirect_allowlist`: each pattern is checked by
+  `core.redirects.check_redirect_pattern` (see below).
 
 The property `Settings.federation_public_host` returns `federation.public_host`
 if set, else `{host}:{port or 443}` from `server_name`.
@@ -89,7 +93,7 @@ Allowed methods are `GET, POST, PUT, DELETE, OPTIONS`; allowed headers are
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
 | `auth.provider` | `"gitlab"` | `"gitlab"` | Only value |
-| `auth.sso_redirect_allowlist` | `list[str]` | `[]` | Allowed SSO `redirectUrl` values; wildcards only after the host (e.g. `https://ui.example/*`) |
+| `auth.sso_redirect_allowlist` | `list[str]` | `[]` | Allowed SSO `redirectUrl` values. Each is an absolute `http`/`https` URL; `fnmatch` wildcards only after the host (e.g. `https://ui.example/*`) |
 | `auth.access_token_lifetime_seconds` | `int` | `3600` | Lifetime of access tokens issued together with a refresh token |
 | `auth.non_refreshable_token_lifetime_seconds` | `int \| None` | `604800` (7 days) | Lifetime of access tokens issued without a refresh token; `null`: they never expire |
 | `auth.gitlab.issuer` | `str \| None` | `None` | OIDC issuer URL |
@@ -99,6 +103,13 @@ Allowed methods are `GET, POST, PUT, DELETE, OPTIONS`; allowed headers are
 | `auth.gitlab.allowed_groups` | `list[str]` | `[]` | Groups (with subgroups) allowed to log in. Empty: everyone |
 | `auth.gitlab.admin_groups` | `list[str]` | `[]` | Groups (with subgroups) whose members are admins |
 | `auth.gitlab.include_inherited_groups` | `bool` | `False` | Also read groups from the userinfo endpoint |
+
+Each `sso_redirect_allowlist` entry must be an absolute `http` or `https` URL
+with a host and no user info, whitespace, control characters or backslashes.
+A wildcard (`*`, `?`, `[`, `]`) in the scheme or host is refused at startup
+(`ValueError`). A `redirectUrl` matches when its scheme, host (case-insensitive)
+and port equal the pattern's and the rest of the URL matches the rest of the
+pattern.
 
 Details: [`authentication.md`](authentication.md).
 
@@ -238,34 +249,40 @@ Runs the fake GitLab OIDC provider from `testing/mock_oidc.py` (needs the
 
 ## Dockerfile
 
-The image is based on `python:3.13-slim`:
+The build has two stages. The first (`node:22-slim`) runs `npm ci` and
+`npm run build` for the example client in `examples/vue-client`. The final
+image is based on `python:3.13-slim`:
 
 1. Installs `uv==0.11.32` from PyPI with pip.
 2. Copies `pyproject.toml`, `uv.lock`, `README.md` and `src/`, then runs
    `uv sync --frozen --no-dev --extra all` (Postgres, Redis, uvicorn, testing
    helpers, agents, metrics, tracing).
-3. Creates user `fcs` (uid 10001) and a `/data` volume owned by it, and runs as
+3. Copies `examples/demo` (the demo host app) and the built client to
+   `/app/web`, and sets `DEMO_WEB_DIR=/app/web` for it. See
+   `examples/demo/README.md`.
+4. Creates user `fcs` (uid 10001) and a `/data` volume owned by it, and runs as
    that user.
-4. Sets `FCS_DATABASE_URL=sqlite+aiosqlite:////data/fcs.db`,
+5. Sets `FCS_DATABASE_URL=sqlite+aiosqlite:////data/fcs.db`,
    `FCS_SIGNING_KEY_PATH=/data/signing.key` and `FCS_MEDIA__STORE_PATH=/data/media`,
    so the database, the key (created on first start) and media all persist in
    the volume.
-5. Exposes port 8008 and runs `fcs run --host 0.0.0.0 --port 8008`.
+6. Exposes port 8008 and runs `fcs run --host 0.0.0.0 --port 8008`.
 
 You still need to set at least `FCS_SERVER_NAME` and the `FCS_AUTH__...`
 settings, and for production `FCS_DATABASE_URL` (Postgres) and `FCS_REDIS_URL`.
 
 ### Building behind a TLS-inspecting proxy
 
-Both download steps mount an optional BuildKit secret `ca_bundle`. If present,
-pip uses it through `PIP_CERT` and uv through `SSL_CERT_FILE`. The bundle is
-used only during those `RUN` steps and is not copied into the image.
+All three download steps mount an optional BuildKit secret `ca_bundle`. If
+present, npm uses it through `NODE_EXTRA_CA_CERTS`, pip through `PIP_CERT` and
+uv through `SSL_CERT_FILE`. The bundle is used only during those `RUN` steps
+and is not copied into the image.
 
 ```sh
 docker build --secret id=ca_bundle,src=/path/to/ca-bundle.crt -t fast-chat-server:dev .
 ```
 
-The build needs only Docker Hub (base image) and PyPI.
+The build needs only Docker Hub (base images), the npm registry and PyPI.
 
 ## docker-compose.yml
 
@@ -340,4 +357,4 @@ with it.
 - `tests/integration/test_app.py::test_settings_validation`: invalid server
   name, room version and allowlist entry.
 - `tests/unit/test_cli.py`: `gen-key` to stdout, `gen-key -o` mode `0600` and
-  refusal to overwrite, `migrate` against a SQLite file.
+  refusal to overwrite, `migrate` against a SQLite file, `retire-key` output.

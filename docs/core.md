@@ -3,7 +3,8 @@
 `src/fast_chat_server/core/` holds the parts of the Matrix specification that can
 be written as pure functions: canonical JSON, base64, identifier grammar, ed25519
 signing, content and reference hashes, the redaction algorithm, room version
-definitions, the event authorization rules and state resolution v2. Nothing in
+definitions, the event authorization rules and state resolution v2, plus one
+non-Matrix helper (SSO redirect URL matching). Nothing in
 `core` does I/O: no HTTP, no SQL, no global state (see `core/__init__.py`). It
 works on plain `dict` events and returns values or raises exceptions. The
 `services` and `federation` packages load events from the database, call into
@@ -19,13 +20,14 @@ The layering rule (from `docs/PLAN.md`) is `api → services → (core, storage,
 |---|---|---|
 | `core/canonical_json.py` | Appendix "Canonical JSON" | `encode_canonical_json`, `CanonicalJSONError` |
 | `core/encoding.py` | Unpadded base64 | `encode_base64`, `decode_base64` |
-| `core/ids.py` | Appendix "Identifier Grammar" | `UserID`, `RoomID`, `RoomAlias`, `parse_server_name`, `validate_event_id`, `normalize_localpart`, `random_string` |
+| `core/ids.py` | Appendix "Identifier Grammar" | `UserID`, `RoomID`, `RoomAlias`, `parse_server_name`, `is_valid_server_name`, `validate_event_id`, `normalize_localpart`, `random_string`, `InvalidIdError` |
 | `core/signing.py` | Appendix "Signing JSON" | `SigningKey`, `VerifyKey`, `sign_json`, `verify_signed_json`, `load_or_create_signing_key`, `SignatureError` |
-| `core/hashing.py` | "Signing events": content hash, reference hash, event IDs | `add_content_hash`, `check_content_hash`, `compute_reference_hash`, `compute_event_id`, `sign_event`, `hash_and_sign_event`, `HashMismatchError` |
+| `core/hashing.py` | "Signing events": content hash, reference hash, event IDs | `compute_content_hash`, `add_content_hash`, `check_content_hash`, `compute_reference_hash`, `compute_event_id`, `sign_event`, `hash_and_sign_event`, `HashMismatchError` |
 | `core/redaction.py` | "Redactions" (per room version) | `redact_event` |
-| `core/room_versions.py` | Room version feature flags | `RoomVersion`, `KNOWN_ROOM_VERSIONS`, `CREATABLE_ROOM_VERSIONS`, `DEFAULT_ROOM_VERSION`, `get_room_version` |
+| `core/room_versions.py` | Room version feature flags | `RoomVersion`, `EventFormat`, `StateResAlgorithm`, `KNOWN_ROOM_VERSIONS`, `CREATABLE_ROOM_VERSIONS`, `DEFAULT_ROOM_VERSION`, `get_room_version`, `UnsupportedRoomVersionError` |
 | `core/auth_rules.py` | Room versions → "Authorization rules" | `check_auth_rules`, `auth_types_for_event`, `get_user_power_level`, `get_named_level`, `get_send_level`, `AuthError` |
 | `core/state_res.py` | State resolution v2 | `resolve_state`, `auth_chain`, `is_power_event`, `MissingEventError` |
+| `core/redirects.py` | Not Matrix: SSO `redirectUrl` allowlist | `redirect_url_allowed`, `check_redirect_pattern` |
 
 ## Canonical JSON and encoding
 
@@ -44,7 +46,7 @@ Federation request signing and request bodies are never strict, because a
 transaction can carry such events; for anything strict mode accepts the bytes
 are the same.
 
-`encode_base64(data, urlsafe=False)` produces unpadded base64.
+`encode_base64(data, *, urlsafe=False)` produces unpadded base64.
 `decode_base64` accepts both alphabets and padded or unpadded input, as the spec
 asks.
 
@@ -85,8 +87,9 @@ These functions are used for event signatures, federation request signing
 
 ## Hashing and event IDs (`core/hashing.py`)
 
-- `compute_content_hash` is SHA-256 over the event without `unsigned`,
-  `signatures` and `hashes`. `add_content_hash` writes it to `hashes.sha256`.
+- `compute_content_hash(event, *, strict=True)` is SHA-256 over the event
+  without `unsigned`, `signatures` and `hashes`. `add_content_hash(event,
+  version)` writes it to `hashes.sha256`.
 - `check_content_hash` raises `HashMismatchError` on a wrong or missing hash. Per
   the spec, a mismatch means the event is stored redacted, not rejected; this is
   done in `federation/keyring.py` (`verify_event`).
@@ -103,7 +106,8 @@ These functions are used for event signatures, federation request signing
 Local events are built in `services/events.py` (`_persist`) with
 `hash_and_sign_event` followed by `compute_event_id`. Incoming PDUs get their ID
 recomputed in `federation/inbound.py` (`parse_pdu`); any `event_id` field sent by
-the remote server is ignored.
+the remote server is ignored. A PDU that is not valid canonical JSON for its
+room version (a float in a v6+ room, for example) is a `PduError`.
 
 ## Redaction (`core/redaction.py`)
 
@@ -130,8 +134,8 @@ Room-version differences handled:
 Synapse so reference hashes agree.
 
 Redaction *application* (deciding whether a redaction event takes effect, and
-recording `events.redacted_by`) is not in `core`: see `_apply_redaction` in
-`services/events.py`.
+recording `events.redacted_by`) is not in `core`: see `_apply_redaction` and
+`redaction_allowed` in `services/events.py`.
 
 ## Room versions (`core/room_versions.py`)
 
@@ -148,7 +152,7 @@ version number. `get_room_version(identifier)` raises
 | `KNOWN_ROOM_VERSIONS` | 1–11 | hashing, redaction, auth rules |
 | `CREATABLE_ROOM_VERSIONS` | 10, 11 | `services/rooms.py` (room creation), `settings.py` (`default_room_version` must be one of these) |
 | `DEFAULT_ROOM_VERSION` | 11 | default of the `default_room_version` setting |
-| `FEDERATION_ROOM_VERSIONS` (in `federation/membership.py`) | 3–11 | `make_join` `ver` list, invites, `send_join` |
+| `FEDERATION_ROOM_VERSIONS` (in `federation/membership.py`) | 3–11 | `make_join` `ver` list, the version in `make_join`/`make_leave` responses, incoming invites |
 
 `GET /capabilities` (`api/client/misc.py`) reports every known version, marking
 the creatable ones `stable` and the rest `unstable`. Versions 1 and 2 cannot be
@@ -169,8 +173,8 @@ Order of checks, following the spec:
 2. A create event must be in `auth_state`; `m.federate: false` blocks senders from
    other servers.
    Room versions 1–5 (`special_case_aliases`): `m.room.aliases` is allowed when
-   its state key is the sender's server name and refused otherwise, with no
-   membership or power level check.
+   its state key is the sender's server name and refused otherwise (also when
+   it has no state key), with no membership or power level check.
 3. `m.room.member`: `_check_membership` handles `join` (creator's first join,
    bans, `invite`/`knock`/`public`/`restricted`/`knock_restricted` join rules),
    `invite`, `leave` (including kick and unban), `ban` and `knock`.
@@ -204,7 +208,7 @@ Helpers used elsewhere:
 | `federation/inbound.py` `store_outliers` | Outliers (auth chains, join state) are checked against their own auth events only. |
 | `federation/backfill.py` `_store_one` | Backfilled events are checked against their own auth events only. |
 | `services/rooms.py`, `agents/runtime.py` | `get_user_power_level` / `get_named_level` for permission decisions (for example tool approvals). |
-| `services/events.py` `_apply_redaction` | `get_user_power_level` vs the `redact` level. |
+| `services/events.py` `redaction_allowed`, `client_may_redact` | `get_user_power_level` vs the `redact` level (see "Redactions" in `events-and-state.md`). |
 
 ## State resolution v2 (`core/state_res.py`)
 
@@ -252,6 +256,17 @@ inputs themselves); a missing ancestor ends that branch.
 Rooms are assumed to be small (one department), so whole auth chains are loaded
 into memory for each resolution.
 
+## SSO redirect allowlist (`core/redirects.py`)
+
+Not part of the Matrix spec, but pure, so it lives here.
+`check_redirect_pattern(pattern)` raises `ValueError` for an allowlist entry that
+is not an absolute `http`/`https` URL, has a wildcard in its scheme or host, or
+contains backslashes, whitespace or control characters; `settings.py` runs it
+on `auth.sso_redirect_allowlist`. `redirect_url_allowed(url, patterns)` requires
+the same scheme, host (case-insensitive) and port as a pattern, with no user
+info, and matches the rest of the URL with `fnmatch`. `services/sso.py` uses it
+to check `redirectUrl`.
+
 ## Changing `core` safely
 
 - Keep it pure. Anything that needs the database or the network belongs in
@@ -275,8 +290,6 @@ into memory for each resolution.
 - Room versions 12 and later are unknown.
 - Third-party invites (`m.room.third_party_invite` events and
   `third_party_invite` in membership content) are always rejected.
-- The v1–v5 special auth rule for `m.room.aliases` is not implemented (only its
-  redaction rule is); such events go through the generic checks.
 - `check_auth_rules` does not check the shape of `auth_events` (duplicates,
   unexpected types, rejected auth events). `federation/inbound.py` does that.
 - Signatures on `join_authorised_via_users_server` joins are checked in
@@ -298,6 +311,8 @@ All under `tests/unit/core/`:
 | `test_core_misc.py` | Strict canonical JSON, base64, key file round trip, signature tampering, event ID format per version, content hash vs reference hash, server names, user and room IDs, `normalize_localpart`, room version table. Includes differential tests against the matrix.org reference libraries: 2000 random values encoded with `canonicaljson.encode_canonical_json` and 200 random objects signed with `signedjson.sign.sign_json` and verified with `signedjson.sign.verify_signed_json`. |
 | `test_redaction.py` | Top-level and content rules per version, v11 changes, input not mutated. |
 | `test_auth_rules.py` | Create, joins (creator, invite-only, public, restricted), invites, leave/kick/ban, power levels, knock, third-party invites, auth event selection. |
+| `test_old_room_versions.py` | Room versions 1–5: floats and large integers hash, sign and verify non-strictly; the same in v6+ is a `PduError` / `SignatureError`; malformed PDUs (`parse_pdu`); the `m.room.aliases` auth rule. |
+| `test_redirects.py` | SSO redirect patterns and URLs that must be allowed or refused. |
 | `test_state_res.py` | The classic state resolution v2 scenarios used by Synapse and the spec (ban vs power levels, join-rule evasion, off-topic power levels, topic resets, mainline sort), built from small DAGs and resolved event by event. |
 
 `signedjson` and `canonicaljson` are development dependencies (`pyproject.toml`),

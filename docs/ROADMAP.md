@@ -92,9 +92,9 @@ OWASP ASVS basics, issues fixed, and dependency scanning (for example
 
 ### Remote media over federation
 
-**Today:** `services/media.py` returns 404 ("Remote media needs federation") for
-any media whose server name is not ours. Images and files posted on another
-department's server cannot be opened by local users.
+**Today:** `MediaService.get` (`services/media.py`) returns 404 ("Remote media
+is not supported") for any media whose server name is not ours. Images and
+files posted on another department's server cannot be opened by local users.
 
 **Done looks like:** fetch from the origin through the authenticated federation
 media endpoints (`/_matrix/federation/v1/media/download`), cache on disk with
@@ -147,9 +147,9 @@ not computed, and they never soft-fail.
 - agent job ordering and the concurrency limit (`agents/runtime.py`);
 - the backfill "nothing found" retry timer.
 
-Also, `fcs run` accepts `--workers` (hidden from help) but runs a single
-uvicorn process: several workers currently mean several processes started by
-whatever runs the host application.
+`fcs run` starts a single uvicorn process (it has no `--workers` option):
+several workers currently mean several processes started by whatever runs the
+host application.
 
 **Done looks like:** typing on the bus; one federation sender per server
 elected with a database or Redis lock; agent dispatch through a shared queue or
@@ -160,7 +160,9 @@ a single elected worker; a tested multi-process deployment in CI.
 **Today:** discovery uses `/.well-known/matrix/server` and then the server name
 on port 8448 (`federation/client.py`). There are no SRV lookups and no notary
 servers: keys are fetched only from the server itself (`federation/keyring.py`).
-Room versions 1 and 2 can be created locally but not joined over federation.
+New rooms use version 10 or 11 (`CREATABLE_ROOM_VERSIONS`). Rooms on other
+servers can be joined, and invites accepted, for versions 3 to 11
+(`FEDERATION_ROOM_VERSIONS` in `federation/membership.py`), not 1 and 2.
 
 **Done looks like:** `_matrix-fed._tcp` SRV lookups, optional notary key
 fetching (`/_matrix/key/v2/query`) for keys of servers that are offline,

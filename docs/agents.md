@@ -465,6 +465,20 @@ put their approval back (see Approvals).
 | `test_failures_are_reported_and_recorded` | Error notice and `AgentRun` error record |
 | `test_allowed_rooms_and_agent_profile` | `allowed_rooms`, profile provisioning |
 
+`tests/integration/test_agents_fixes.py` covers the runtime fixes:
+
+| Test | Covers |
+|---|---|
+| `test_event_trigger_is_shown_after_an_unanswered_message` | The "Event received" prompt for `on.event` triggers |
+| `test_unsent_approval_request_fails_the_run` | No stored approval when the notice can't be sent |
+| `test_resumed_run_cancelled_at_shutdown_can_be_approved_again` | Approval restored on shutdown |
+| `test_interrupted_runs_are_failed_at_startup` | `error`/`interrupted` for stale `running` rows |
+| `test_resumed_run_keeps_its_instructions` | Per-run instructions on resume |
+| `test_remote_users_cannot_approve` | Remote approvals need `trust_remote_users` |
+| `test_plain_thread_message_is_not_an_approval` | `is_falling_back` thread messages |
+| `test_approval_runs_are_counted_once_without_the_wait` | Run counter, approval counter, `active_ms` |
+
+Both modules are skipped when `pydantic_ai` is not installed.
 `tests/integration/test_observability.py::test_agent_metrics_and_spans` checks
-the agent metrics and that message content stays out of spans by default.
-The module is skipped when `pydantic_ai` is not installed.
+the agent metrics and that message content stays out of spans by default; it
+is skipped without `pydantic_ai` too.

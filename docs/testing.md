@@ -34,10 +34,16 @@ shares one connection between sessions, which background tasks can disturb.
 
 | Directory | What it covers |
 |---|---|
-| `tests/unit/core/` | Pure protocol code: auth rules, redaction, state resolution, canonical JSON and signing against spec vectors and against matrix.org's `signedjson` and `canonicaljson` (differential tests; dev dependencies only). |
-| `tests/unit/storage/` | `Database`, models and stream allocation on SQLite and Postgres. |
+| `tests/unit/core/test_auth_rules.py` | Authorization rules for room versions 10 and 11, on hand-built state. |
+| `tests/unit/core/test_core_misc.py` | Canonical JSON, base64, signing keys, event IDs, server/user/room IDs, room versions; canonical JSON and signatures against matrix.org's `canonicaljson` and `signedjson` (differential tests; dev dependencies only). |
+| `tests/unit/core/test_old_room_versions.py` | Rules for room versions 1-5: floats and large integers, malformed PDUs, the `m.room.aliases` rule. |
+| `tests/unit/core/test_redaction.py` | Redaction algorithm per room version. |
+| `tests/unit/core/test_redirects.py` | SSO redirect allowlist patterns and matching (`core/redirects.py`). |
+| `tests/unit/core/test_signing_spec_vectors.py` | Signing JSON and events against the examples in the Matrix spec. |
+| `tests/unit/core/test_state_res.py` | State resolution v2 on the classic scenarios (ban vs power levels, join-rule evasion, topic resets, mainline ordering). |
+| `tests/unit/storage/test_storage.py` | `Database`, models against migrations, and stream allocation on SQLite and Postgres. |
 | `tests/unit/test_bus.py` | Memory and Redis bus implementations. |
-| `tests/unit/test_cli.py` | The `fcs` command. |
+| `tests/unit/test_cli.py` | The `fcs` command: `gen-key`, `retire-key`, `migrate`. |
 | `tests/integration/test_app.py` | Mounting, prefixes, well-known, versions, lifespan. |
 | `tests/integration/test_login.py` | SSO flow, group checks, tokens, refresh, logout. |
 | `tests/integration/test_rooms.py` | Rooms, messages, sync, state, media and the rest of the client API. |
@@ -47,10 +53,10 @@ shares one connection between sessions, which background tasks can disturb.
 | `tests/integration/test_security.py` | Regression tests for the security bugs #5–#16. |
 | `tests/integration/test_agents.py` | The Pydantic AI agent runtime with `FunctionModel`/`TestModel`. |
 | `tests/integration/test_agents_fixes.py` | Regression tests for agent bugs #29–#35: event triggers, approval failures, cancellation and crashes, remote approvers, thread fallbacks, run metrics. |
-| `tests/integration/test_api_ops_fixes.py` | Regression tests for ops, media and API bugs #37–#48: the Docker database path, `--workers`, startup cleanup, late agent registration, streamed uploads and quotas, 400s for bad input, `/forget`, `publicRooms` totals, remote alias servers. |
+| `tests/integration/test_api_ops_fixes.py` | Regression tests for ops, media and API bugs #37–#48: the Docker database path, the removed `--workers` option, startup cleanup, late agent registration, streamed uploads and quotas, 400s for bad input, `/forget`, `publicRooms` totals, remote alias servers. |
 | `tests/integration/test_admin.py` | The admin API. |
-| `tests/integration/test_observability.py` | Prometheus samples and a trace that crosses two servers. |
-| `tests/e2e/` | `matrix-js-sdk` (Node) against real `fcs run` processes. |
+| `tests/integration/test_observability.py` | Prometheus samples, the metrics bearer token, a trace that crosses two servers, agent metrics and spans, and the persisted-events counter skipping rejected and duplicate events. |
+| `tests/e2e/test_matrix_js_sdk.py` | `matrix-js-sdk` (Node, `tests/e2e/js/e2e.mjs`) against a real `fcs run` process. |
 
 ## The test harness (`fast_chat_server.testing`)
 

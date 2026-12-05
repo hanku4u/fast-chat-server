@@ -69,9 +69,11 @@ npx playwright install chromium   # once
 npm run test:browser
 ```
 
-`tests/run.mjs` starts the mock GitLab and two demo servers from this checkout,
-`eng.localhost` on :18008 and `sales.localhost` on :18009, using SQLite in a
-temporary directory and federating with each other. It then drives the client
+`tests/run.mjs` (with `tests/harness.mjs`) starts the mock GitLab on :19000 and
+two demo servers from this checkout, `eng.localhost` on :18008 and
+`sales.localhost` on :18009, using SQLite in a temporary directory and
+federating with each other. It runs them with `uv run`, so it needs `uv` and
+the Python extras (`uv sync --all-extras`). It then drives the client
 in Chromium:
 
 - `tests/single-server.mjs`: rooms, invites, typing, reactions, replies, edits, threads, an image, deletion, a helpdesk DM with tool approval, an agent in a group room, and the admin console.

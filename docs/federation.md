@@ -48,7 +48,7 @@ Room event logic shared with the client API (persisting, state, auth rules, stat
 
 `FederationSettings.allows(server_name)` returns `False` in `disabled` mode, `True` for any name in `open` mode, and otherwise checks the allowlist. It is checked on every outgoing request (`FederationClient.request`), on every incoming request (`federation_origin`, which returns 403), before starting an outbound worker, when picking backfill servers, and before sending a remote invite. `allowlist` mode with an empty list mounts the endpoints but allows nobody.
 
-Related top-level settings: `signing_key` / `signing_key_path` (without them an ephemeral key is generated with a warning, and remote servers will reject this server's events after a restart) and `key_validity_period_ms` (default 24 h).
+Related top-level settings: `signing_key` / `signing_key_path` (without them an ephemeral key is generated with a warning, and remote servers will reject this server's events after a restart), `key_validity_period_ms` (default 24 h) and `old_verify_keys` (retired keys, by key ID, each with `key` and `expired_ts`; `fcs retire-key <key file>` prints an entry).
 
 ## Discovery and outgoing requests (`client.py`)
 
@@ -66,7 +66,7 @@ SRV records are not consulted. The result of steps 3 to 5 is cached for an hour,
 
 - Raises `FederationError` if `allows(destination)` is false or the destination is this server.
 - Signs the request with `authorization()`: a JSON object of `method`, `uri` (path plus query string), `origin`, `destination` and `content` (if any) is signed with the server's key, giving `X-Matrix origin="...",destination="...",key="ed25519:...",sig="..."`. `signed=False` skips this (used for key fetches).
-- Sends canonical JSON through `server.http` (an `httpx.AsyncClient`; tests replace its transport).
+- Sends canonical JSON through `server.http` (an `httpx.AsyncClient`; tests replace its transport). Request signing and bodies use non-strict canonical JSON, because a transaction can carry PDUs of room versions 1–5 with floats or large integers; for anything else the bytes are the same.
 - Opens a client tracing span `federation <METHOD> <endpoint>` and injects the trace context into the headers (`tracing.inject`).
 - Records `fcs_federation_outgoing_requests{destination,endpoint,result}` and `fcs_federation_outgoing_request_duration_seconds{destination,endpoint}`. `endpoint_label()` keeps the first five path segments (`/_matrix/federation/v1/send`), so IDs don't end up in labels. `result` is the HTTP status or `error`.
 - Raises `FederationError(destination, message, status, body)` on transport errors and on any non-200 response. `FederationError.errcode` reads the Matrix `errcode` from the body.
@@ -82,34 +82,34 @@ Every federation endpoint except `/v1/version` depends on `Origin` (`federation_
 3. Each `Authorization` header is parsed with `parse_x_matrix` (scheme `X-Matrix`, quoted or bare `name=value` pairs, names lower-cased). Headers without `origin`, `key` or `sig`, or with an invalid origin, are skipped.
 4. A `destination` other than our server name is skipped ("wrong destination"). A missing `destination` is accepted.
 5. If `allows(origin)` is false: 403 immediately.
-6. The request object is rebuilt and checked with `KeyRing.verify_json`.
+6. The request object is rebuilt and checked with `KeyRing.verify_json` (non-strict, like the sender's signing).
 7. On success, `outbound.retry_now(origin)` is called (a server that contacts us is up, so stop backing off from it) and the origin is returned.
 
 If no header verifies, the response is 401 with the last error.
 
 ## Signing keys (`keyring.py`, `api/keys.py`)
 
-Our key endpoint, `GET /_matrix/key/v2/server`, returns `MatrixServer.signed_server_keys()`: `server_name`, `valid_until_ts` (now plus `key_validity_period_ms`), the current key in `verify_keys`, the retired keys from the `old_verify_keys` setting (each with its `expired_ts`), signed with the current key. Other servers accept an old key for events whose `origin_server_ts` is before its `expired_ts`; our own keyring does the same for our retired keys. See "Rotating the signing key" in `configuration.md`.
+Our key endpoint, `GET /_matrix/key/v2/server`, returns `MatrixServer.signed_server_keys()`: `server_name`, `valid_until_ts` (now plus `key_validity_period_ms`), the current key in `verify_keys`, the retired keys from the `old_verify_keys` setting (each with its `expired_ts`), signed with the current key. An `old_verify_keys` entry with the current key's ID is left out. Other servers accept an old key for events whose `origin_server_ts` is before its `expired_ts`; our own keyring does the same for our retired keys. See "Rotating the signing key" in `configuration.md`.
 
 `KeyRing.get_key(server_name, key_id, at_ts=None)` returns a key valid at `at_ts` (default now):
 
-1. Our own server name: our current key, or `KeyNotFoundError`.
+1. Our own server name: our current key, or a key from `old_verify_keys` whose `expired_ts` is at or after `at_ts`; otherwise `KeyNotFoundError`. Our own keys are never fetched.
 2. The in-memory cache, if the cached validity covers `at_ts`.
 3. The `remote_server_keys` table, if the row was fetched less than `MAX_CACHE_MS` (24 h) ago and `expired_ts or valid_until_ts` covers `at_ts`.
 4. Otherwise `_fetch()`: an unsigned `GET /_matrix/key/v2/server` to the server itself, at most once per `MIN_REFETCH_MS` (60 s) per server. Fetch errors are logged, and the lookup ends with `KeyNotFoundError`.
 
 `store_keys()` checks that `server_name` matches, that the response is signed by at least one of its own `verify_keys`, and verifies those signatures. `valid_until_ts` is capped at now plus 7 days. Keys from `old_verify_keys` are kept with their `expired_ts`. The in-memory cache is updated at once; the database write runs as a background task, because the caller may be inside a write transaction (co-signing an invite) and SQLite has a single writer. There is no notary (perspective) server support: keys always come from the server itself.
 
-`verify_json(obj, server_name, at_ts=None)` requires at least one valid `ed25519:` signature by `server_name`.
+`verify_json(obj, server_name, at_ts=None, strict=True)` requires at least one valid `ed25519:` signature by `server_name`.
 
 `verify_event(event, version)` checks a PDU:
 
-- Signatures are checked on the redacted event (without `event_id`), by the sender's server and, for `m.room.member` events with `join_authorised_via_users_server` in room versions with restricted joins, by that user's server too. Keys must be valid at `min(origin_server_ts, now)`.
+- Signatures are checked on the redacted event (without `event_id`), by the sender's server and, for `m.room.member` events with `join_authorised_via_users_server` in room versions with restricted joins, by that user's server too. Keys must be valid at `min(origin_server_ts, now)`. Canonical JSON is strict only from room version 6 (`strict_canonicaljson`), for signatures and the content hash alike.
 - If the content hash doesn't match, the redacted event is returned and stored instead (the spec's rule); a warning is logged.
 
 ## Incoming PDUs (`inbound.py`)
 
-`InboundHandler.verified(pdu, version)` runs `parse_pdu` (required keys, list types, content is an object, size at most `MAX_EVENT_BYTES`, computes the `event_id` from the content, ignoring any `event_id` sent) and then `KeyRing.verify_event`. It raises `PduError` or `SignatureError`.
+`InboundHandler.verified(pdu, version)` runs `parse_pdu` and then `KeyRing.verify_event`. It raises `PduError` or `SignatureError`. `parse_pdu` checks the required keys (`REQUIRED_KEYS`), that `prev_events` and `auth_events` are lists of strings, `content` is an object, `room_id`, `sender` and `type` are strings, `depth` and `origin_server_ts` are integers and `sender` is a valid user ID; it encodes the event as canonical JSON for the room version (non-strict in versions 1–5; a float in a v6+ room is a `PduError`), requires at most `MAX_EVENT_BYTES`, and computes the `event_id`, ignoring any `event_id` sent.
 
 `handle_pdu(origin, event, version)` takes an in-process `asyncio.Lock` per room (`_room_locks`) and calls `_process()`, inside a `federation.handle_pdu` span. The steps, in order:
 
@@ -130,24 +130,24 @@ Network calls (steps 3 to 5) run outside write transactions. The room lock is pe
 
 ### EDUs
 
-`handle_edu(origin, edu)` handles two types and ignores others. EDUs are best effort: malformed ones (a `user_id` that isn't a valid user ID, fields of the wrong type) are ignored, and `send_transaction` logs and skips any EDU that raises, so they never fail the PDUs in the same transaction.
+`handle_edu(origin, edu)` handles two types and ignores others (and any EDU whose `content` is not an object). EDUs are best effort: malformed ones (a `user_id` that isn't a valid user ID, fields of the wrong type) are ignored, and `send_transaction` logs and skips any EDU that raises, so they never fail the PDUs in the same transaction.
 
 | EDU | Accepted when | Effect |
 | --- | --- | --- |
 | `m.typing` | `user_id` is on `origin` and joined to the room | `TypingTracker.set_typing(..., 30_000, remote=True)` (fixed 30 s timeout) |
-| `m.receipt` | per user: on `origin`, joined, has `event_ids`; type `m.read` or `m.read.private` | `UserDataService.set_receipt(...)` with the last event ID and `thread_id`, `remote=True` |
+| `m.receipt` | per user: on `origin`, joined, has a non-empty `event_ids` list; type `m.read` only (private receipts never leave their user's server) | `UserDataService.set_receipt(...)` with the last event ID and `thread_id`, `remote=True` |
 
 `remote=True` stops the change from being sent back out over federation.
 
 ## Endpoints (`api/federation/server.py`)
 
-All are under `/_matrix/federation` and require `X-Matrix` auth. `_require_in_room(origin, room_id)` means: 404 if the room is unknown, 403 unless some `room_memberships` row (any membership, current or past) has a user on the origin server. History visibility is not checked.
+All are under `/_matrix/federation` and require `X-Matrix` auth, except `/v1/version`. `_require_in_room(origin, room_id, at_event=None)` means: 404 if the room is unknown; allowed if a user of the origin server is joined to the room now; for reads about one event (`at_event`: `/event`, `/state_ids`, `/state`, `/event_auth`), also allowed if one was joined in the state before or after that event, so a server that left can read the history it was part of and nothing after; 403 otherwise. `/backfill` and `/get_missing_events` need a member joined now. History visibility is not checked.
 
 | Endpoint | Behaviour |
 | --- | --- |
 | `PUT /v1/send/{txn_id}` | Transaction of PDUs and EDUs, see below |
-| `GET /v1/event/{event_id}` | One event; `_require_in_room` |
-| `GET /v1/state_ids/{room_id}?event_id=` | IDs of the state **before** the event plus its auth chain (minus state); 404 if the state there is unknown |
+| `GET /v1/event/{event_id}` | One event; `_require_in_room` at that event; 404 if unknown |
+| `GET /v1/state_ids/{room_id}?event_id=` | IDs of the state **before** the event plus its auth chain (minus state); 404 if the event is unknown or in another room, or the state there is unknown (outliers) |
 | `GET /v1/state/{room_id}?event_id=` | Same, as full PDUs (`pdus`, `auth_chain`) |
 | `GET /v1/event_auth/{room_id}/{event_id}` | Auth chain of the event |
 | `GET /v1/backfill/{room_id}?v=...&limit=` | Breadth-first walk over `prev_events` starting at (and including) the `v` events; outliers skipped; `limit` defaults to 10, clamped to 1..100 |
@@ -157,18 +157,18 @@ All are under `/_matrix/federation` and require `X-Matrix` auth. `_require_in_ro
 | `GET /v1/make_leave/{room_id}/{user_id}` | Leave template |
 | `PUT /v2/send_leave/{room_id}/{event_id}` | Returns `{}` |
 | `PUT /v2/invite/{room_id}/{event_id}` | See `on_invite` |
-| `GET /v1/query/directory?room_alias=` | Our own aliases only; returns `room_id` and `servers` (us first, then other joined servers) |
-| `GET /v1/query/profile?user_id=&field=` | Our own users only; `field` narrows the result (`{}` if absent) |
+| `GET /v1/query/directory?room_alias=` | Our own aliases only (404 otherwise); returns `room_id` and `servers` (us first, then other joined servers) |
+| `GET /v1/query/profile?user_id=&field=` | Our own users only (404 otherwise); `field` narrows the result (`{}` if absent) |
 | `GET /v1/version` | Server name and version; no auth |
 
 ### `/send` and transaction dedup
 
 `send_transaction`:
 
-1. `pdus` and `edus` must be lists of at most 50 and 100 (`MAX_PDUS`, `MAX_EDUS`), else 400.
+1. `pdus` and `edus` must be lists (else 400 `M_BAD_JSON`) of at most 50 and 100 (`MAX_PDUS`, `MAX_EDUS`; else 400 `M_TOO_LARGE`).
 2. Deliveries of one `(origin, txn_id)` are handled one at a time (`InboundHandler.transaction_lock`). If it is in `federation_inbound_txns`, the stored response is returned without processing anything.
-3. Each PDU whose `room_id` we have a `Room` row for is verified and passed to `handle_pdu`; PDUs for unknown rooms are dropped silently. `PduError` and `SignatureError` become `{"error": ...}` in the per-event results; everything else gets `{}`. `fcs_federation_pdus_received{origin,result}` counts `accepted` and `rejected`.
-4. Each EDU object goes to `handle_edu`.
+3. Each PDU for a room we accept PDUs for (`InboundHandler.accepts_pdus_for`: we have a `Room` row and the room is not blocked) is verified and passed to `handle_pdu`; other PDUs are dropped silently. `PduError` and `SignatureError` become `{"error": ...}` in the per-event results; everything else gets `{}`. `fcs_federation_pdus_received{origin,result}` counts `accepted` and `rejected`.
+4. Each EDU object goes to `handle_edu`; non-objects are skipped and an EDU that raises is logged.
 5. The response `{"pdus": {...}}` is stored with the transaction ID and returned. If another worker stored the same transaction meanwhile (the lock is per process), the insert's conflict is ignored: handling PDUs is idempotent.
 
 The response is stored only after processing finishes, so an exception part-way leaves no record and the sender's retry is processed again (already known events are skipped in step 1 of `_process`). Stored transactions older than a day (`TXN_RETENTION_MS`) are deleted, at most once an hour per process, after a transaction is stored.
@@ -202,7 +202,7 @@ The response is stored only after processing finishes, so an exception part-way 
 
 ### Joining a remote room
 
-`RoomService.join()` (`services/rooms.py`) resolves a remote alias with `resolve_remote_alias()` (`GET /v1/query/directory`, 404 if that fails), checks `ensure_not_blocked`, and calls `_remote_join_servers()`. If no local user is joined, candidates are the `server_name` hints, the inviter's server (if there is a pending invite) and the room ID's server. `join_remote()` tries each:
+`RoomService.join()` (`services/rooms.py`) resolves a remote alias with `resolve_remote_alias()` (`GET /v1/query/directory`; 404 if the request fails, 502 if the answer has no `room_id`; the returned `servers`, or the alias's server if there are none, are added to the hints), checks `ensure_not_blocked`, and calls `_remote_join_servers()`. If no local user is joined, candidates are the `server_name` hints, the inviter's server (if there is a pending invite) and the room ID's server. `join_remote()` tries each:
 
 1. `_membership_template()`: `GET /v1/make_join` with `ver` set to `FEDERATION_ROOM_VERSIONS`; the version and template (room, sender, state_key, type, membership) are checked.
 2. `_sign_template()`: drops `signatures`, `hashes`, `unsigned`, `event_id`, `origin`; merges the user's profile into `content`; sets `origin_server_ts`; hashes and signs.
@@ -211,7 +211,7 @@ The response is stored only after processing finishes, so an exception part-way 
 
 A 403 from the last candidate becomes 403 for the client; other failures 502.
 
-The resident side is `make_membership()` (user must be on `origin`, a local user must be joined, not blocked for joins, version must be in `ver`, adds `join_authorised_via_users_server` for restricted rooms when the user is not invited; the event is built with `prepare_event` and the transaction rolled back) and `send_membership()` (verifies the event, checks it is a `kind` membership of a user on `origin` for themselves, co-signs if the authorising user is local, runs it through `handle_pdu` and returns 403 if rejected). For joins it returns the state before the join and the auth chain, with `members_omitted: false`.
+The resident side is `make_membership()` (user must be on `origin`, a local user must be joined, not blocked for joins, version must be in `ver`, adds `join_authorised_via_users_server` for restricted rooms when the user is not invited; the event is built with `prepare_event` and the transaction rolled back) and `send_membership()` (404 if the room is unknown; for joins, the same checks as `make_membership`: not blocked, and 404 unless a local user is joined; then it verifies the event (400 `M_BAD_JSON` if that fails), checks it is a `kind` membership of a user on `origin` for themselves (400 `M_INVALID_PARAM` otherwise), co-signs if the authorising user is local, runs it through `handle_pdu` and returns 403 if rejected). For joins it returns the state before the join and the auth chain, with `members_omitted: false`.
 
 ### Leaving and rejecting invites
 
@@ -243,10 +243,9 @@ Limitations: history stops at the first gap that cannot be filled; gaps in the m
 An admin `shutdown_room` adds a `BlockedRoom` row and makes local members leave. `RoomService.ensure_not_blocked()` raises 403 and is checked, for federation, in:
 
 - `on_invite` (incoming invites to local users);
-- `make_membership` for joins (not for leaves);
+- `make_membership` and `send_membership` for joins (not for leaves);
+- `/send`: PDUs for a blocked room are dropped (`accepts_pdus_for`);
 - `RoomService.join()` before a remote join, and `change_membership()` for invite, join and knock.
-
-`send_membership` (send_join) and `/send` do not check it.
 
 ## Walk-through: alice on eng invites carol on sales, carol joins, they chat
 
@@ -324,8 +323,9 @@ The admin API (`/_fcs/admin/v1`) has `GET /federation/destinations` (per destina
 - `tests/integration/test_federation.py`: invite, join and chat with EDUs; join by remote alias and invite rejection; uninvited join refused; catch-up after a partition; identical state resolution on both sides after a conflict; bans; agents with remote users; queued events surviving a restart.
 - `tests/integration/test_federation_backfill.py`: history backfilled after a join, origin down, tampered history not shown.
 - `tests/integration/test_federation_fixes.py`: one regression test per fixed bug (#17–#28); `tests/unit/core/test_old_room_versions.py`: floats and large integers in room versions 1–5, `m.room.aliases`.
+- `tests/integration/test_security.py`: federation reads need a joined member; shut-down rooms stay closed to `make_join`/`send_join` and `/send`.
 - `tests/integration/test_admin.py`: `test_federation_destinations`, `test_retry_after_restart`.
 - `tests/integration/test_app.py`: federation version endpoint, disabled mode, settings. `tests/integration/test_observability.py`: federation spans and metrics.
-- Unit tests cover the building blocks used here (`tests/unit/core/`: signing spec vectors, auth rules, state resolution, redaction). There are no unit tests for the `federation/` package itself.
+- Unit tests cover the building blocks used here (`tests/unit/core/`: signing spec vectors, auth rules, state resolution, redaction). Apart from `parse_pdu` in `test_old_room_versions.py`, there are no unit tests for the `federation/` package itself.
 
 `fast_chat_server.testing.harness.FederationNetwork` runs several servers in one process through a `RoutingTransport`, with `partition()`, `heal()` and `settle()`. Its servers default to `mode="open"` and fast retries (0.05 s to 0.2 s).
