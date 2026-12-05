@@ -78,11 +78,15 @@ as `X.Y.Z.devN`, where N is the run number, so every run gets a new version.
 Try it with:
 
 ```bash
-pip install --index-url https://test.pypi.org/simple/ \
-  --extra-index-url https://pypi.org/simple/ 'fast-chat-server[server]==0.1.0.dev7'
+# Only the package itself from TestPyPI ...
+pip install --no-deps --index-url https://test.pypi.org/simple/ fast-chat-server==0.1.0.dev7
+# ... and its dependencies from the real PyPI.
+pip install 'fast-chat-server[server]==0.1.0.dev7'
 ```
 
-The dependencies come from the real PyPI (`--extra-index-url`). On TestPyPI the
+Don't mix the two indexes in one command (`--extra-index-url`): anyone can upload
+to TestPyPI, and it has junk packages under real names (a "fastapi 1.0" that
+doesn't build), which pip would prefer for their higher version. On TestPyPI the
 README's links point at a tag that doesn't exist.
 
 ## Building locally
