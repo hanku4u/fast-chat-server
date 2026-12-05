@@ -144,7 +144,7 @@ export class Session {
   }
 }
 
-export const composerOf = (page) => page.getByPlaceholder(/Message \(Enter to send/);
+export const composerOf = (page) => page.getByPlaceholder(/^Message [#@]/);
 
 /** A real PNG (a gradient), so the browser can decode and measure it. */
 export function makePng(w, h) {

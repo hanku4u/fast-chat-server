@@ -2,7 +2,7 @@
 import { Preset, type Room } from "matrix-js-sdk";
 import { computed, ref, shallowRef } from "vue";
 import { type AdminServer, admin, type AgentInfo, listAgents } from "./fcs";
-import { me, track } from "./session";
+import { errorText, me, track } from "./session";
 
 export type View = "chat" | "admin";
 export type Panel = "none" | "info" | "thread";
@@ -13,7 +13,9 @@ export const panel = ref<Panel>("none");
 export const threadRootId = ref<string | null>(null);
 export const agents = shallowRef<AgentInfo[]>([]);
 export const adminInfo = shallowRef<AdminServer | null>(null);
-export const dialog = ref<null | "create" | "explore" | "dm" | "profile">(null);
+export const dialog = ref<null | "create" | "explore" | "dm" | "profile" | "invite" | "settings">(null);
+/** The room the invite and settings dialogs act on (not always the open one). */
+export const dialogRoomId = ref<string | null>(null);
 export const toast = ref<{ text: string; error: boolean } | null>(null);
 
 let toastTimer: number | undefined;
@@ -96,4 +98,71 @@ export function powerLevel(room: Room, userId: string): number {
 export function canSendState(room: Room, type: string): boolean {
   const c = me();
   return room.currentState.maySendStateEvent(type, c.getUserId()!);
+}
+
+// --- room actions shared by the header, the room menu and the settings dialog ----------
+
+/** The settings tab to open at (the room menu's "Delete room" opens the danger zone). */
+export const settingsTab = ref<"overview" | "danger">("overview");
+
+export function openRoomDialog(kind: "invite" | "settings", roomId: string, tab: "overview" | "danger" = "overview"): void {
+  dialogRoomId.value = roomId;
+  settingsTab.value = tab;
+  dialog.value = kind;
+}
+
+/** A receipt for the latest event from someone else, which clears the unread count. */
+export function markRead(room: Room): void {
+  const c = me();
+  const events = room.getLiveTimeline().getEvents();
+  const last = [...events].reverse().find((e) => e.getId()?.startsWith("$") && e.getSender() !== c.getUserId());
+  if (!last || room.getEventReadUpTo(c.getUserId()!) === last.getId()) return;
+  c.sendReadReceipt(last).catch(() => {});
+}
+
+export async function leaveRoom(room: Room): Promise<boolean> {
+  if (!confirm(`Leave ${room.name}?`)) return false;
+  try {
+    await me().leave(room.roomId);
+    if (currentRoomId.value === room.roomId) {
+      panel.value = "none";
+      openRoom(null);
+    }
+    notify(`Left ${room.name}`);
+    return true;
+  } catch (e) {
+    notify(errorText(e), true);
+    return false;
+  }
+}
+
+/**
+ * Delete a room, for server admins. Matrix has no true delete: the server's admin
+ * shutdown removes every local member, its addresses and directory entry, and
+ * blocks it, so nobody on this server can join again.
+ */
+export async function deleteRoom(room: Room, reason: string): Promise<boolean> {
+  try {
+    await admin.shutdown(room.roomId, reason);
+    if (currentRoomId.value === room.roomId) {
+      panel.value = "none";
+      openRoom(null);
+    }
+    notify(`Deleted ${room.name}`);
+    return true;
+  } catch (e) {
+    notify(errorText(e), true);
+    return false;
+  }
+}
+
+export function roomRole(level: number): string {
+  if (level >= 100) return "Admin";
+  if (level >= 50) return "Moderator";
+  return "";
+}
+
+export function canInvite(room: Room): boolean {
+  const levels = room.currentState.getStateEvents("m.room.power_levels", "")?.getContent() ?? {};
+  return powerLevel(room, me().getUserId()!) >= (typeof levels.invite === "number" ? levels.invite : 0);
 }

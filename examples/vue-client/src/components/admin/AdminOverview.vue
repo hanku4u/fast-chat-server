@@ -45,7 +45,7 @@ onMounted(load);
 
 <style scoped>
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: 0.75rem; margin-bottom: 1.25rem; }
-.card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 0.9rem 1rem; }
+.card { background: var(--panel-alt); border-radius: 8px; padding: 0.9rem 1rem; }
 .n { font-size: 1.6rem; font-weight: 700; }
 .refresh { margin-top: 1rem; }
 table.data th { width: 10rem; }

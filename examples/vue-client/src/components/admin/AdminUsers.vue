@@ -121,7 +121,7 @@ function deactivate(u: AdminUser): void {
 .filters input:not([type="checkbox"]) { width: 20rem; }
 .actions { white-space: nowrap; text-align: right; }
 .actions button { margin-left: 0.3rem; }
-.details td { background: #fafbfc; }
+.details td { background: var(--panel-alt); }
 .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; }
 h4 { margin: 0 0 0.3rem; }
 .more { margin-top: 0.75rem; }

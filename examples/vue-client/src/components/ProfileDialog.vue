@@ -7,6 +7,13 @@ import { formatTs } from "../lib/fcs";
 import { uploadAvatar } from "../lib/media";
 import { errorText, logout, me } from "../lib/session";
 import { loadMyProfile, myProfile, notify } from "../lib/store";
+import { type ThemeChoice, themeChoice } from "../lib/theme";
+
+const themes: { id: ThemeChoice; label: string }[] = [
+  { id: "dark", label: "Dark" },
+  { id: "light", label: "Light" },
+  { id: "system", label: "Match my system" },
+];
 
 const emit = defineEmits<{ close: [] }>();
 const c = me();
@@ -71,6 +78,15 @@ async function removeDevice(id: string): Promise<void> {
       </div>
     </div>
 
+    <h3>Appearance</h3>
+    <div class="themes" role="radiogroup" aria-label="Theme">
+      <label v-for="t in themes" :key="t.id" class="theme" :class="[t.id, { on: themeChoice === t.id }]">
+        <input v-model="themeChoice" type="radio" name="theme" :value="t.id" />
+        <span class="swatch" aria-hidden="true" />
+        {{ t.label }}
+      </label>
+    </div>
+
     <h3>Sessions</h3>
     <table class="data small">
       <thead><tr><th>Session</th><th>Last seen</th><th /></tr></thead>
@@ -97,5 +113,14 @@ async function removeDevice(id: string): Promise<void> {
 .top { align-items: flex-start; gap: 1rem; }
 .grow { flex: 1; min-width: 0; }
 .avatar-button { border: none; display: flex; flex-direction: column; align-items: center; gap: 0.2rem; padding: 0.25rem; }
-h3 { font-size: 0.95rem; margin: 1.25rem 0 0.4rem; }
+h3 { font-size: 0.75rem; text-transform: uppercase; color: var(--muted); margin: 1.5rem 0 0.5rem; }
+.themes { display: flex; gap: 0.75rem; flex-wrap: wrap; }
+.theme { display: flex; flex-direction: column; align-items: center; gap: 0.4rem; margin: 0; cursor: pointer; font-size: 0.85rem; font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--text); }
+.theme input { position: absolute; opacity: 0; pointer-events: none; }
+.swatch { width: 4.5rem; height: 3rem; border-radius: 8px; border: 2px solid var(--border-strong); }
+.theme.on .swatch { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.theme input:focus-visible + .swatch { outline: 2px solid var(--accent); outline-offset: 2px; }
+.dark .swatch { background: linear-gradient(90deg, #2b2d31 35%, #313338 35%); }
+.light .swatch { background: linear-gradient(90deg, #f2f3f5 35%, #ffffff 35%); }
+.system .swatch { background: linear-gradient(135deg, #313338 50%, #ffffff 50%); }
 </style>

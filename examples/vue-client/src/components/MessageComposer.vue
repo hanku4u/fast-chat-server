@@ -3,7 +3,7 @@ import { EventType, MsgType, type Room } from "matrix-js-sdk";
 import { computed, inject, onUnmounted, ref, watch } from "vue";
 import { uploadMessageContent } from "../lib/media";
 import { errorText, me, track } from "../lib/session";
-import { isAgent, notify } from "../lib/store";
+import { isAgent, isDirect, notify } from "../lib/store";
 import { nameOf } from "../lib/timeline";
 import { COMPOSER, type ComposerTarget } from "./composer";
 
@@ -198,29 +198,39 @@ function onPaste(e: ClipboardEvent): void {
       </li>
     </ul>
     <div class="row inputs">
-      <button class="icon" title="Attach a file" :disabled="uploading" @click="fileInput?.click()">📎</button>
+      <button class="icon attach" title="Attach a file" aria-label="Attach a file" :disabled="uploading" @click="fileInput?.click()">＋</button>
       <input ref="fileInput" type="file" multiple hidden @change="upload(($event.target as HTMLInputElement).files)" />
       <textarea
         ref="input"
         v-model="text"
         rows="1"
-        :placeholder="uploading ? 'Uploading…' : (placeholder ?? 'Message (Enter to send, Shift+Enter for a new line, @ to mention)')"
+        :placeholder="uploading ? 'Uploading…' : (placeholder ?? `Message ${isDirect(room) ? '@' : '#'}${room.name}`)"
+        :title="'Enter to send, Shift+Enter for a new line, @ to mention'"
         @input="onInput"
         @keydown="onKeydown"
         @paste="onPaste"
         @blur="setTyping(false)"
       />
-      <button class="primary" :disabled="!text.trim()" @click="send">{{ target.editing ? "Save" : "Send" }}</button>
+      <button class="send" :class="{ ready: text.trim() }" :disabled="!text.trim()" :aria-label="target.editing ? 'Save' : 'Send'" @click="send">
+        {{ target.editing ? "Save" : "➤" }}
+      </button>
     </div>
   </div>
 </template>
 
 <style scoped>
-.composer { position: relative; border-top: 1px solid var(--border); padding: 0.6rem 1rem 0.8rem; background: var(--panel); }
-.context { background: #f3f5f8; border-radius: 6px; padding: 0.25rem 0.5rem; margin-bottom: 0.4rem; overflow: hidden; white-space: nowrap; }
-.inputs { align-items: flex-end; }
-textarea { flex: 1; resize: none; min-height: 2.4rem; max-height: 10rem; field-sizing: content; }
-.suggestions { position: absolute; bottom: 100%; left: 1rem; right: 1rem; list-style: none; margin: 0; padding: 0.25rem; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 -4px 16px rgba(0,0,0,0.08); }
-.suggestions li { padding: 0.35rem 0.5rem; border-radius: 6px; cursor: pointer; }
-.suggestions li.active, .suggestions li:hover { background: var(--accent-soft); }
+.composer { position: relative; padding: 0 1rem 1.25rem; background: var(--panel); }
+.context { background: var(--panel-alt); color: var(--muted); border-radius: 8px 8px 0 0; padding: 0.35rem 0.75rem; overflow: hidden; white-space: nowrap; }
+.context b { color: var(--text); }
+.inputs { align-items: flex-end; gap: 0.25rem; background: var(--input-bg); border-radius: 8px; padding: 0.3rem 0.4rem; }
+.context + .inputs, .suggestions + .inputs { border-top-left-radius: 0; border-top-right-radius: 0; }
+textarea { flex: 1; resize: none; min-height: 2.2rem; max-height: 12rem; field-sizing: content; background: none; border: none; padding: 0.45rem 0.3rem; line-height: 1.375; }
+textarea:focus { border: none; }
+.attach { font-size: 1.15rem; width: 2rem; height: 2rem; border-radius: 50%; }
+.send { background: none; color: var(--muted); padding: 0.35rem 0.6rem; font-size: 1rem; }
+.send.ready { color: var(--accent); }
+.send:hover:not(:disabled) { background: var(--hover); }
+.suggestions { position: absolute; bottom: calc(100% - 0.5rem); left: 1rem; right: 1rem; list-style: none; margin: 0; padding: 0.4rem; background: var(--elevated); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow); z-index: 3; }
+.suggestions li { padding: 0.4rem 0.5rem; border-radius: 4px; cursor: pointer; }
+.suggestions li.active, .suggestions li:hover { background: var(--hover); }
 </style>

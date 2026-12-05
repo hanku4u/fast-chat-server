@@ -37,11 +37,12 @@ const tab = ref<(typeof tabs)[number]["id"]>("overview");
 </template>
 
 <style scoped>
-.admin { height: 100%; overflow-y: auto; }
+.admin { height: 100%; overflow-y: auto; background: var(--panel); }
 header { padding: 1rem 2rem 0; gap: 1.5rem; }
 h1 { font-size: 1.3rem; margin: 0; }
 .tabs { display: flex; gap: 0.25rem; padding: 0.75rem 2rem 0; border-bottom: 1px solid var(--border); }
 .tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 0.5rem 0.9rem; color: var(--muted); }
+.tabs button:hover:not(:disabled) { background: none; color: var(--text); }
 .tabs button.active { border-bottom-color: var(--accent); color: var(--text); font-weight: 600; }
 main { padding: 1.25rem 2rem 3rem; max-width: 72rem; }
 </style>

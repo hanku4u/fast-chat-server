@@ -77,5 +77,5 @@ async function create(): Promise<void> {
 
 <style scoped>
 .chips { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-bottom: 0.4rem; }
-.chip { background: var(--accent-soft); border-radius: 999px; padding: 0.1rem 0.2rem 0.1rem 0.6rem; font-size: 0.85rem; }
+.chip { display: inline-flex; align-items: center; background: var(--accent-soft); color: var(--accent-text); border-radius: 4px; padding: 0.1rem 0.1rem 0.1rem 0.5rem; font-size: 0.85rem; }
 </style>

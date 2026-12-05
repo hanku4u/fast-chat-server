@@ -70,9 +70,19 @@ export async function singleServer(s, { eng }) {
   await bob.getByText("Message deleted").waitFor();
   await s.screenshot(bob, "03-room");
 
-  // Room details.
-  await alice.getByRole("button", { name: /Details/ }).click();
+  // The member list, room settings and the room menu.
+  await alice.getByRole("button", { name: "Members" }).click();
+  await alice.locator(".panel .member", { hasText: "@bob:" }).waitFor();
+  await alice.getByRole("button", { name: "Room settings" }).click();
   await alice.getByText("Servers in this room").waitFor();
+  await alice.getByRole("button", { name: "Roles", exact: true }).click();
+  await alice.getByLabel("Ban members").waitFor();
+  await s.screenshot(alice, "03b-settings");
+  await alice.getByRole("button", { name: "Close", exact: true }).click();
+  await alice.locator(".entry", { hasText: "Platform team" }).click({ button: "right" });
+  await alice.getByRole("menuitem", { name: "Room settings" }).waitFor();
+  await alice.keyboard.press("Escape");
+  await alice.getByRole("menu").waitFor({ state: "detached" });
 
   // A direct chat with the helpdesk agent: a tool call, then one that needs approval.
   await alice.locator("aside a", { hasText: "Helpdesk" }).click();
@@ -90,10 +100,13 @@ export async function singleServer(s, { eng }) {
 
   // Adding an agent to a group room and @mentioning it: it answers in a thread.
   await alice.locator("aside a", { hasText: "Platform team" }).click();
-  if (!(await alice.locator(".panel h3", { hasText: "Room details" }).isVisible())) {
-    await alice.getByRole("button", { name: /Details/ }).click();
+  if (!(await alice.locator(".panel h3", { hasText: "Members" }).isVisible())) {
+    await alice.getByRole("button", { name: "Members" }).click();
   }
-  await alice.locator(".add-agents button", { hasText: "Echo" }).click();
+  // Through the invite dialog in the room header.
+  await alice.getByRole("button", { name: "Invite people" }).first().click();
+  await alice.getByRole("dialog").getByRole("button", { name: /Echo/ }).click();
+  await alice.getByRole("dialog").getByRole("button", { name: "Invite", exact: true }).click();
   await alice.locator(".panel .member", { hasText: "@echo:" }).waitFor({ timeout: 15000 });
   await composer.fill("@ech");
   await alice.getByRole("option", { name: /Echo/ }).waitFor();

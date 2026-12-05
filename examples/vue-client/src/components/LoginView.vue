@@ -30,8 +30,8 @@ onMounted(async () => (info.value = await serverInfo()));
 </template>
 
 <style scoped>
-.login { height: 100%; display: flex; align-items: center; justify-content: center; background: linear-gradient(160deg, #e9eefc, #f6f7f9 60%); }
-.card { background: var(--panel); border-radius: 16px; padding: 2.5rem 2.25rem; width: min(26rem, 92vw); text-align: center; box-shadow: 0 10px 40px rgba(30, 40, 80, 0.12); }
+.login { height: 100%; display: flex; align-items: center; justify-content: center; background: radial-gradient(circle at 20% 10%, var(--accent-soft), transparent 45%), radial-gradient(circle at 85% 90%, var(--agent-soft), transparent 40%), var(--bg); }
+.card { background: var(--modal); border-radius: 8px; padding: 2.5rem 2.25rem; width: min(28rem, 92vw); text-align: center; box-shadow: var(--shadow); }
 .logo { font-size: 2.5rem; }
 h1 { margin: 0.5rem 0; font-size: 1.5rem; }
 .big { font-size: 1rem; padding: 0.6rem 1.4rem; margin: 1rem 0; }
