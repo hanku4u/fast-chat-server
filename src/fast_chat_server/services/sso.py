@@ -176,8 +176,14 @@ class SsoService:
         )
         if resp.status_code != 200:
             raise MatrixError(403, ErrCode.FORBIDDEN, "GitLab rejected the authorization code")
-        tokens = resp.json()
-        claims = await self._decode_id_token(tokens["id_token"], pending["nonce"])
+        try:
+            tokens = resp.json()
+        except ValueError:
+            tokens = None
+        id_token = tokens.get("id_token") if isinstance(tokens, dict) else None
+        if not isinstance(id_token, str):
+            raise MatrixError(502, ErrCode.UNKNOWN, "GitLab's token response has no id_token")
+        claims = await self._decode_id_token(id_token, pending["nonce"])
 
         groups = [str(g) for g in claims.get("groups_direct", []) or []]
         if self.config.include_inherited_groups and "userinfo_endpoint" in meta:

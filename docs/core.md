@@ -36,9 +36,13 @@ an iterative walk (no recursion, so deep input cannot exhaust the stack) rejects
 non-JSON types, non-string keys, NaN and infinities. In strict mode it also
 rejects floats and integers outside `[-(2**53)+1, 2**53-1]`.
 
-Strict mode is the default and is what `sign_json` always uses. Event hashing
-passes `strict=version.strict_canonicaljson`, which is true for room versions 6
-and later.
+Strict mode is the default. Everything about an event (hashing, signing, the
+event ID, signature checks and the stored JSON) passes
+`strict=version.strict_canonicaljson`, which is true for room versions 6 and
+later, so events in versions 1–5 may carry floats and large integers.
+Federation request signing and request bodies are never strict, because a
+transaction can carry such events; for anything strict mode accepts the bytes
+are the same.
 
 `encode_base64(data, urlsafe=False)` produces unpadded base64.
 `decode_base64` accepts both alphabets and padded or unpadded input, as the spec
@@ -68,11 +72,12 @@ Key files use the one-line format shared with Synapse,
 creates it with mode `0600`; it is used by `app.py` and the `fcs gen-key` command
 in `cli.py`. Generated versions look like `a_XXXX`.
 
-`sign_json(obj, server_name, key)` returns a copy with
+`sign_json(obj, server_name, key, *, strict=True)` returns a copy with
 `signatures[server_name][key_id]` added. The signed bytes are the canonical JSON
 of the object without `signatures` and `unsigned`; existing signatures are kept.
-`verify_signed_json(obj, server_name, verify_key)` raises `SignatureError` when
-the signature is missing, malformed or wrong. `VerifyKey.from_base64(key_id, public)`
+`verify_signed_json(obj, server_name, verify_key, *, strict=True)` raises
+`SignatureError` when the signature is missing, malformed or wrong, or the object
+can't be encoded. `VerifyKey.from_base64(key_id, public)`
 builds a verify key from a key server response.
 
 These functions are used for event signatures, federation request signing
@@ -155,7 +160,7 @@ joined over federation because they use server-assigned event IDs.
 passes the rules. `auth_state` maps `(type, state_key)` to event dicts and must
 contain the events chosen by `auth_types_for_event` that exist in the room. The
 module docstring states the scope: room versions 3–11, including restricted and
-knock joins.
+knock joins, and the `m.room.aliases` rule of versions 1–5.
 
 Order of checks, following the spec:
 
@@ -163,6 +168,9 @@ Order of checks, following the spec:
    known `room_version`, and a `creator` before v11.
 2. A create event must be in `auth_state`; `m.federate: false` blocks senders from
    other servers.
+   Room versions 1–5 (`special_case_aliases`): `m.room.aliases` is allowed when
+   its state key is the sender's server name and refused otherwise, with no
+   membership or power level check.
 3. `m.room.member`: `_check_membership` handles `join` (creator's first join,
    bans, `invite`/`knock`/`public`/`restricted`/`knock_restricted` join rules),
    `invite`, `leave` (including kick and unban), `ban` and `knock`.
@@ -276,8 +284,6 @@ into memory for each resolution.
 - `RoomVersion.enforce_key_validity` is defined but not read anywhere.
   `federation/keyring.py` checks key validity against `origin_server_ts` for all
   versions.
-- `sign_json` and `verify_signed_json` always use strict canonical JSON, even for
-  room versions 1–5, where event content may contain floats or large integers.
 - `docs/PLAN.md` lists `core/events.py` (pydantic PDU models) and
   `core/power_levels.py`; neither exists. Events are plain dicts, and power level
   helpers live in `auth_rules.py`.

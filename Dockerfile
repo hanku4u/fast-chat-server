@@ -36,6 +36,7 @@ ENV DEMO_WEB_DIR=/app/web
 RUN useradd --create-home --uid 10001 fcs && mkdir -p /data && chown fcs /data
 USER fcs
 ENV PATH="/app/.venv/bin:$PATH" \
+    FCS_DATABASE_URL=sqlite+aiosqlite:////data/fcs.db \
     FCS_SIGNING_KEY_PATH=/data/signing.key \
     FCS_MEDIA__STORE_PATH=/data/media
 VOLUME /data

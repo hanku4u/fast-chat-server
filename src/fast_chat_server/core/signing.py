@@ -18,7 +18,7 @@ from typing import Any
 import nacl.exceptions
 import nacl.signing
 
-from fast_chat_server.core.canonical_json import encode_canonical_json
+from fast_chat_server.core.canonical_json import CanonicalJSONError, encode_canonical_json
 from fast_chat_server.core.encoding import decode_base64, encode_base64
 
 ED25519 = "ed25519"
@@ -107,24 +107,29 @@ def load_or_create_signing_key(path: Path) -> SigningKey:
     return key
 
 
-def _signable_bytes(obj: dict[str, Any]) -> bytes:
+def _signable_bytes(obj: dict[str, Any], *, strict: bool = True) -> bytes:
     stripped = {k: v for k, v in obj.items() if k not in ("signatures", "unsigned")}
-    return encode_canonical_json(stripped)
+    return encode_canonical_json(stripped, strict=strict)
 
 
-def sign_json(obj: dict[str, Any], server_name: str, key: SigningKey) -> dict[str, Any]:
+def sign_json(
+    obj: dict[str, Any], server_name: str, key: SigningKey, *, strict: bool = True
+) -> dict[str, Any]:
     """Return a copy of ``obj`` with a signature from ``server_name``/``key`` added.
 
     Existing signatures and the ``unsigned`` section are kept but not signed.
+    ``strict=False`` allows floats and large integers (events in room versions 1-5).
     """
-    signature = key.sign(_signable_bytes(obj))
+    signature = key.sign(_signable_bytes(obj, strict=strict))
     signed = copy.deepcopy(obj)
     signatures = signed.setdefault("signatures", {})
     signatures.setdefault(server_name, {})[key.key_id] = signature
     return signed
 
 
-def verify_signed_json(obj: dict[str, Any], server_name: str, verify_key: VerifyKey) -> None:
+def verify_signed_json(
+    obj: dict[str, Any], server_name: str, verify_key: VerifyKey, *, strict: bool = True
+) -> None:
     """Check ``obj`` carries a valid signature by ``server_name`` with ``verify_key``.
 
     Raises :class:`SignatureError` otherwise.
@@ -137,6 +142,8 @@ def verify_signed_json(obj: dict[str, Any], server_name: str, verify_key: Verify
         raise SignatureError("signature must be a string")
     try:
         signature = decode_base64(signature_b64)
-        verify_key.key.verify(_signable_bytes(obj), signature)
+        verify_key.key.verify(_signable_bytes(obj, strict=strict), signature)
+    except CanonicalJSONError as exc:
+        raise SignatureError(f"cannot check the signature: {exc}") from exc
     except (ValueError, nacl.exceptions.BadSignatureError) as exc:
         raise SignatureError(f"invalid signature for {server_name} {verify_key.key_id}") from exc

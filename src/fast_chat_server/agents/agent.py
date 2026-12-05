@@ -36,7 +36,10 @@ class MatrixAgent(Generic[AppDepsT]):
         reply_mode: ``"thread"``, ``"reply"``, ``"message"`` or ``"auto"`` (threads
             in group rooms, plain messages in direct messages).
         allowed_rooms: room IDs (or a predicate) the agent may respond in.
-        trust_remote_users: respond to users from other (federated) servers.
+        trust_remote_users: respond to users from other (federated) servers (and
+            accept their invites and approvals).
+        auto_join: join rooms the agent is invited to (when the room is allowed and
+            the inviter trusted).
         approval_power_level: power level needed to approve tool calls.
         max_runs_per_minute: per room; extra triggers are ignored.
         usage_limits: Pydantic AI usage limits for each run (tokens, requests).

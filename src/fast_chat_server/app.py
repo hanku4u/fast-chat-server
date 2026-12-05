@@ -126,6 +126,7 @@ class MatrixServer:
         self._extra_fcs_routers: list[APIRouter] = []
         self._event_listeners: list[Callable[[dict[str, Any]], None]] = []
         self._agents: Any = None
+        self._fcs_app: FastAPI | None = None
 
     # --- runtime resources ---------------------------------------------------------
 
@@ -164,10 +165,14 @@ class MatrixServer:
         self._shutdown_hooks.append(hook)
 
     def add_fcs_router(self, router: APIRouter) -> None:
-        """Extra routes under ``{client_prefix}/_fcs/v1`` (used by the agents package)."""
-        if self._mode is not None:
-            raise RuntimeError("add routers before install()/asgi_app")
+        """Extra routes under ``{client_prefix}/_fcs/v1`` (used by the agents package).
+
+        May be called after ``install()``/``asgi_app``: the routes are added to the
+        already mounted app.
+        """
         self._extra_fcs_routers.append(router)
+        if self._fcs_app is not None:
+            self._fcs_app.include_router(router)
 
     def add_event_listener(self, listener: Callable[[dict[str, Any]], None]) -> None:
         """Call ``listener(event)`` for each event this process persists, after commit.
@@ -181,8 +186,14 @@ class MatrixServer:
         """The LLM agent runtime (needs ``fast-chat-server[agents]``).
 
         Register agents before the app starts: ``matrix.agents.register(my_agent)``.
+        This may come before or after ``install()``, but not once it has started.
         """
         if self._agents is None:
+            if self.started:
+                raise RuntimeError(
+                    "matrix.agents was first used after the server started; register "
+                    "agents before the host app starts (before or after install())"
+                )
             from fast_chat_server.agents.runtime import AgentRuntime
 
             self._agents = AgentRuntime(self)
@@ -216,13 +227,22 @@ class MatrixServer:
             await db.close()
             raise
         self._db, self._bus = db, bus
-        self._http = httpx.AsyncClient(transport=self._http_transport, timeout=30.0)
-        self._notifier = StreamNotifier(bus)
-        await self._notifier.start()
-        await self.typing.start()
-        await self.federation.start()
-        for hook in self._startup_hooks:
-            await hook(self)
+        try:
+            self._http = httpx.AsyncClient(transport=self._http_transport, timeout=30.0)
+            self._notifier = StreamNotifier(bus)
+            await self._notifier.start()
+            await self.typing.start()
+            await self.federation.start()
+            for hook in self._startup_hooks:
+                await hook(self)
+        except BaseException:
+            # Close what was opened (database, bus, HTTP client, background tasks):
+            # the lifespan's own shutdown won't run when startup fails.
+            try:
+                await self.shutdown()
+            except Exception:
+                logger.exception("cleanup after a failed startup failed")
+            raise
         logger.info(
             "fast-chat-server %s started for %s (db=%s, bus=%s)",
             __version__,
@@ -233,7 +253,10 @@ class MatrixServer:
 
     async def shutdown(self) -> None:
         for hook in reversed(self._shutdown_hooks):
-            await hook(self)
+            try:
+                await hook(self)
+            except Exception:
+                logger.exception("shutdown hook %r failed", hook)
         await self.federation.stop()
         await self.typing.stop()
         self.tracing.shutdown()
@@ -273,7 +296,11 @@ class MatrixServer:
             "server_name": self.settings.server_name,
             "valid_until_ts": now_ms + self.settings.key_validity_period_ms,
             "verify_keys": {verify_key.key_id: {"key": verify_key.public_base64}},
-            "old_verify_keys": {},
+            "old_verify_keys": {
+                key_id: {"key": old.key, "expired_ts": old.expired_ts}
+                for key_id, old in self.settings.old_verify_keys.items()
+                if key_id != verify_key.key_id
+            },
         }
         return sign_json(body, self.settings.server_name, self.signing_key)
 
@@ -319,6 +346,9 @@ class MatrixServer:
         for extra in self._extra_fcs_routers:
             fcs.include_router(extra)
         client_cors = self.settings.cors.allow_origins
+        self._fcs_app = self._subapp(
+            "fast-chat-server extensions", fcs, cors_origins=client_cors, api="fcs"
+        )
 
         mounts: list[tuple[str, ASGIApp]] = [
             (
@@ -338,12 +368,7 @@ class MatrixServer:
                     api="media",
                 ),
             ),
-            (
-                f"{self._client_prefix}/_fcs/v1",
-                self._subapp(
-                    "fast-chat-server extensions", fcs, cors_origins=client_cors, api="fcs"
-                ),
-            ),
+            (f"{self._client_prefix}/_fcs/v1", self._fcs_app),
             (
                 f"{self._client_prefix}/_fcs/admin/v1",
                 self._subapp("Admin API", admin_api.router, cors_origins=client_cors, api="admin"),

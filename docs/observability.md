@@ -80,6 +80,7 @@ counters and histograms.
 | `fcs_federation_edus_sent_total` | counter | `destination` | `federation_edus_sent` |
 | `fcs_federation_destination_backing_off` | gauge | `destination` | `federation_backing_off` |
 | `fcs_agent_runs_total` | counter | `agent`, `status` | `agent_runs` |
+| `fcs_agent_approval_requests_total` | counter | `agent` | `agent_approvals` |
 | `fcs_agent_run_duration_seconds` | histogram | `agent` | `agent_duration` |
 | `fcs_agent_tokens_total` | counter | `agent`, `kind` | `agent_tokens` |
 
@@ -97,18 +98,18 @@ HTTP and federation duration histograms use buckets 5 ms to 60 s
 | `fcs_federation_pdus_received_total` | `api/federation/server.py` (`/send` transactions) | `result`: `accepted` or `rejected` (`PduError`/`SignatureError`). PDUs for rooms the server is not in are dropped without being counted |
 | `fcs_federation_pdus_sent_total`, `fcs_federation_edus_sent_total` | `federation/outbound.py`, after a successful `/send` transaction | |
 | `fcs_federation_destination_backing_off` | `federation/outbound.py` | 1 after a failed transaction, 0 after a successful one |
-| `fcs_agent_*` | `agents/runtime.py`, `_finish_run` | `agent`: the agent's user ID; `status`: `done`, `awaiting_approval` or `error`; `kind`: `input` or `output` |
+| `fcs_agent_*` | `agents/runtime.py`, `_finish_run` | `agent`: the agent's user ID; `status`: `done` or `error`; `kind`: `input` or `output` |
 
 Notes on counting:
 
-- `federation` events are counted when stored in the DAG (not outliers), before
-  the accepted/rejected/soft-failed decision, so rejected events are included.
-- `backfill` is counted on every `_store_one` call, including events that were
-  already stored.
-- An agent run that waits for approval increments `fcs_agent_runs_total` twice:
-  once with `awaiting_approval`, then with its final status. The duration
-  histogram is only observed for final statuses and measures from the run's
-  creation, so it includes the time a human took to approve.
+- `federation` counts events stored in the DAG and accepted: not outliers, and
+  not rejected or soft-failed (those are stored but never shown to clients).
+- `backfill` counts newly stored events that passed their auth checks; events
+  already stored are not counted again.
+- An agent run counts once in `fcs_agent_runs_total`, with its final status.
+  Each pause for approval counts in `fcs_agent_approval_requests_total`. The
+  duration histogram is observed once per finished run with the time it spent
+  running (`agent_runs.active_ms`), without the time a human took to approve.
 
 Cardinality: room IDs and ordinary user IDs never appear in labels (the tests
 assert this). `destination` and `origin` grow with the number of federated

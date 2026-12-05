@@ -22,8 +22,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from pydantic_ai import DeferredToolRequests, DeferredToolResults, ToolDenied
-from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelRequest
-from sqlalchemy import delete, select
+from pydantic_ai.messages import ModelMessagesTypeAdapter
+from sqlalchemy import delete, select, update
 
 from fast_chat_server.agents.agent import MatrixAgent
 from fast_chat_server.agents.context import AgentContext, RoomHandle
@@ -46,6 +46,9 @@ logger = logging.getLogger(__name__)
 APPROVE_KEYS = {"✅", "✔️", "👍", "approve", "approved", "yes"}
 DENY_KEYS = {"❌", "✖️", "👎", "deny", "denied", "no"}
 MAX_CONCURRENCY = 8
+# At startup, runs still "running" after this long were interrupted (a crash or a
+# kill) and are marked failed. Other workers' live runs are younger than this.
+STALE_RUN_MS = 30 * 60 * 1000
 
 
 @dataclass
@@ -106,7 +109,18 @@ class AgentRuntime:
     async def _startup(self, _server: MatrixServer) -> None:
         for agent in self.agents.values():
             await self._provision(agent)
+        await self._fail_interrupted_runs()
         self._running = True
+
+    async def _fail_interrupted_runs(self) -> None:
+        """Runs left "running" by a process that stopped without finishing them."""
+        now = now_ms()
+        async with self.server.transaction() as session:
+            await session.execute(
+                update(AgentRun)
+                .where(AgentRun.status == "running", AgentRun.created_ts < now - STALE_RUN_MS)
+                .values(status="error", error="interrupted", finished_ts=now)
+            )
 
     async def _shutdown(self, _server: MatrixServer) -> None:
         self._running = False
@@ -220,6 +234,10 @@ class AgentRuntime:
             return None
         if relates.get("rel_type") == "m.annotation":
             target = relates.get("event_id")
+        elif relates.get("rel_type") == "m.thread" and relates.get("is_falling_back") is True:
+            # A plain message in a thread: m.in_reply_to only points at the latest
+            # thread event for clients without thread support. Not a reply.
+            return None
         else:
             target = (relates.get("m.in_reply_to") or {}).get("event_id")
         return target if isinstance(target, str) else None
@@ -258,6 +276,9 @@ class AgentRuntime:
             return False
 
         sender = str(event["sender"])
+        if not self._sender_trusted(agent, sender):
+            logger.info("%s may not decide approval %s: remote user", sender, target)
+            return True
         async with self.server.db.read() as session:
             room = await self.server.events.get_room(session, pending.room_id)
             state = await self.server.events.current_state(session, pending.room_id)
@@ -380,8 +401,19 @@ class AgentRuntime:
         return run_id
 
     async def _finish_run(
-        self, run_id: str, status: str, usage: Any = None, error: str | None = None
+        self,
+        run_id: str,
+        status: str,
+        usage: Any = None,
+        error: str | None = None,
+        *,
+        started: float | None = None,
     ) -> None:
+        """Record the end of a run, or of the part before an approval wait.
+
+        ``started`` is the ``time.monotonic()`` at which this part began: the
+        run's ``active_ms`` adds up the parts, so a human's wait isn't counted.
+        """
         async with self.server.transaction() as session:
             run = await session.get(AgentRun, run_id)
             if run is None:
@@ -389,13 +421,15 @@ class AgentRuntime:
             run.status = status
             run.error = error
             run.finished_ts = now_ms()
+            if started is not None:
+                run.active_ms = (run.active_ms or 0) + int((time.monotonic() - started) * 1000)
             metrics = self.server.metrics
             agent = run.agent_user_id
-            metrics.agent_runs.labels(agent, status).inc()
-            if status != "awaiting_approval":
-                metrics.agent_duration.labels(agent).observe(
-                    max(run.finished_ts - run.created_ts, 0) / 1000
-                )
+            if status == "awaiting_approval":
+                metrics.agent_approvals.labels(agent).inc()
+            else:
+                metrics.agent_runs.labels(agent, status).inc()
+                metrics.agent_duration.labels(agent).observe((run.active_ms or 0) / 1000)
             if usage is not None:
                 input_tokens = int(getattr(usage, "input_tokens", 0) or 0)
                 output_tokens = int(getattr(usage, "output_tokens", 0) or 0)
@@ -439,6 +473,7 @@ class AgentRuntime:
         joined = await RoomHandle(self.server, room_id, agent.user_id).members()
         relation, root = self._reply_relation(agent, event, len(joined))
         run_id = await self._start_run(agent, room_id, str(event["event_id"]), sender)
+        started = time.monotonic()
         await self.server.typing.set_typing(room_id, agent.user_id, True, 60_000)
         try:
             history_events = await self._history(agent, room_id, event, root)
@@ -464,8 +499,10 @@ class AgentRuntime:
             ctx = await self._context(agent, room_id, event, sender, run_id)
             room_name = (await ctx.room.state("m.room.name") or {}).get("name")
             prompt = None
-            if not history or not isinstance(history[-1], ModelRequest):
-                # Non-message triggers (on.event): describe the event to the model.
+            if message_text(event) is None or not history:
+                # Not a message (on.event triggers): it isn't in the history, so
+                # describe it to the model. Always, even when the history ends with
+                # an unanswered message.
                 prompt = "Event received: " + json.dumps(
                     {k: event.get(k) for k in ("type", "sender", "state_key", "content")}
                 )
@@ -479,13 +516,13 @@ class AgentRuntime:
                 capabilities=self.server.tracing.agent_capabilities(),
                 metadata={"fcs.run_id": run_id, "matrix.room_id": room_id},
             )
-            await self._handle_output(job, run_id, result, relation, root, sender)
+            await self._handle_output(job, run_id, result, relation, root, sender, started=started)
         except asyncio.CancelledError:
-            await self._finish_run(run_id, "error", error="cancelled")
+            await self._finish_run(run_id, "error", error="cancelled", started=started)
             raise
         except Exception as exc:
             logger.exception("agent %s failed in %s", agent.user_id, room_id)
-            await self._finish_run(run_id, "error", error=repr(exc))
+            await self._finish_run(run_id, "error", error=repr(exc), started=started)
             await self._send(
                 agent,
                 room_id,
@@ -530,16 +567,21 @@ class AgentRuntime:
                 else job.event
             )
         run_id = pending.run_id
+        started = time.monotonic()
         await self.server.typing.set_typing(job.room_id, agent.user_id, True, 60_000)
         try:
             ctx = await self._context(agent, job.room_id, trigger, pending.requester, run_id)
             ctx.approved_by = decided_by  # type: ignore[attr-defined]
+            names = await self._names(job.room_id)
+            room_name = (await ctx.room.state("m.room.name") or {}).get("name")
             history = ModelMessagesTypeAdapter.validate_json(pending.messages_json)
             result: Any = await agent.agent.run(
                 message_history=history,
                 deferred_tool_results=results,
                 deps=ctx,
                 output_type=[str, DeferredToolRequests],
+                # The same per-run instructions as the first part of the run.
+                instructions=self._run_instructions(agent, room_name, pending.requester, names),
                 usage_limits=agent.usage_limits,
                 capabilities=self.server.tracing.agent_capabilities(),
                 metadata={"fcs.run_id": run_id, "matrix.room_id": job.room_id},
@@ -552,10 +594,16 @@ class AgentRuntime:
                 pending.thread_root,
                 pending.requester,
                 trigger=trigger,
+                started=started,
             )
+        except asyncio.CancelledError:
+            # Shutting down: put the approval back, so the run can be decided (and
+            # resumed) again after the restart.
+            await self._restore_approval(pending, started)
+            raise
         except Exception as exc:
             logger.exception("agent %s failed resuming %s", agent.user_id, run_id)
-            await self._finish_run(run_id, "error", error=repr(exc))
+            await self._finish_run(run_id, "error", error=repr(exc), started=started)
             await self._send(
                 agent,
                 job.room_id,
@@ -567,6 +615,17 @@ class AgentRuntime:
         finally:
             await self.server.typing.set_typing(job.room_id, agent.user_id, False, 0)
 
+    async def _restore_approval(self, pending: AgentPendingApproval, started: float) -> None:
+        try:
+            async with self.server.transaction() as session:
+                await session.merge(pending)
+                run = await session.get(AgentRun, pending.run_id)
+                if run is not None:
+                    run.status = "awaiting_approval"
+                    run.active_ms = (run.active_ms or 0) + int((time.monotonic() - started) * 1000)
+        except Exception:
+            logger.exception("could not restore approval %s", pending.approval_event_id)
+
     async def _handle_output(
         self,
         job: _Job,
@@ -576,6 +635,8 @@ class AgentRuntime:
         root: str | None,
         requester: str,
         trigger: dict[str, Any] | None = None,
+        *,
+        started: float | None = None,
     ) -> None:
         agent = job.agent
         output = result.output
@@ -611,6 +672,16 @@ class AgentRuntime:
                 notice=True,
                 extra={"fcs.agent.approval_request": approval_info},
             )
+            if not event_id:
+                # Nobody could approve a request they can't see.
+                await self._finish_run(
+                    run_id,
+                    "error",
+                    result.usage,
+                    error="could not send the approval request",
+                    started=started,
+                )
+                return
             async with self.server.transaction() as session:
                 session.add(
                     AgentPendingApproval(
@@ -628,11 +699,11 @@ class AgentRuntime:
                         created_ts=now_ms(),
                     )
                 )
-            await self._finish_run(run_id, "awaiting_approval", result.usage)
+            await self._finish_run(run_id, "awaiting_approval", result.usage, started=started)
             return
         text = str(output).strip() or "(no answer)"
         await self._send(agent, job.room_id, text, relation, {"run_id": run_id, "status": "done"})
-        await self._finish_run(run_id, "done", result.usage)
+        await self._finish_run(run_id, "done", result.usage, started=started)
 
     async def _send(
         self,

@@ -44,6 +44,7 @@ environment only.
 | `signing_key` | `SecretStr \| None` | `None` | The federation signing key as a line `ed25519 <version> <base64 seed>` |
 | `signing_key_path` | `Path \| None` | `None` | File holding the signing key; created if missing |
 | `key_validity_period_ms` | `int` | `86400000` (24 h) | `valid_until_ts` offset in this server's published keys (`/_matrix/key/v2/server`) |
+| `old_verify_keys` | `dict[str, {key, expired_ts}]` | `{}` | Retired signing keys by key ID, published so other servers can verify events signed with them. See [Rotating the signing key](#rotating-the-signing-key) |
 | `default_room_version` | `str` | `"11"` | Room version for new rooms. Must be in `CREATABLE_ROOM_VERSIONS` (`"10"`, `"11"`) |
 | `encryption` | `"disabled" \| "allowed"` | `"disabled"` | With `disabled`, sending an `m.room.encryption` event is refused (`403`) |
 | `spec_versions` | `list[str]` | `v1.1` ... `v1.12` | Versions advertised on `/_matrix/client/versions` |
@@ -107,6 +108,7 @@ Details: [`authentication.md`](authentication.md).
 |---|---|---|---|
 | `store_path` | `Path` | `media_store` (relative to the working directory) | Where uploaded files are stored, as `<store_path>/<first 2 chars>/<media_id>` |
 | `max_upload_bytes` | `int` | `52428800` (50 MiB) | Larger uploads get `413 M_TOO_LARGE`; also returned as `m.upload.size` from the media config endpoint |
+| `max_bytes_per_user` | `int \| None` | `None` | Total bytes of local media one user may store; an upload past it gets `413 M_TOO_LARGE`. `None` means no quota |
 | `allow_unauthenticated_download` | `bool` | `False` | Serve the deprecated unauthenticated `/_matrix/media/v3/download` paths |
 
 ## `metrics` (`MetricsSettings`)
@@ -137,9 +139,10 @@ Needs the `tracing` extra (OpenTelemetry).
 
 ## Signing key
 
-The signing key signs this server's events and federation requests. It must be
-stable: if it changes, other servers can no longer verify old events signed
-with the previous key, because `old_verify_keys` is always empty.
+The signing key signs this server's events and federation requests. Keep it
+stable. To replace it, follow [Rotating the signing key](#rotating-the-signing-key):
+a key that simply changes leaves other servers unable to verify the events
+signed with the previous one.
 
 `_load_signing_key` in `app.py` runs when `MatrixServer` is constructed:
 
@@ -160,6 +163,21 @@ With several workers sharing a `signing_key_path`, create the file before
 starting them (for example with `fcs gen-key -o`), so they don't race to
 create it.
 
+### Rotating the signing key
+
+1. Generate the new key: `fcs gen-key -o /secrets/signing.key.new`. Its version
+   must differ from the old key's (generated versions are random).
+2. Print the old key's entry: `fcs retire-key /secrets/signing.key`. It prints
+   `{"ed25519:<version>": {"key": "<public key>", "expired_ts": <now in ms>}}`.
+3. Add that entry to `FCS_OLD_VERIFY_KEYS` (a JSON object; keep earlier entries),
+   point `signing_key_path` at the new key, and restart every worker.
+
+`/_matrix/key/v2/server` then lists the new key in `verify_keys` and the old one
+in `old_verify_keys`. Other servers accept the old key for events with an
+`origin_server_ts` before its `expired_ts`. Keep the entry for as long as other
+servers may need to verify old events (backfill, `/event`); there is no reason
+to remove it.
+
 ## Command line (`fcs`)
 
 `fcs` is the console script `fast_chat_server.cli:main`. All server
@@ -173,6 +191,12 @@ Generates an ed25519 signing key.
 - With `-o PATH` / `--output PATH`: writes a new key to `PATH` with mode `0600`
   and prints `wrote ed25519:<version> to PATH`. Refuses (exit code 1) if the file
   exists.
+
+### `fcs retire-key KEY_FILE [--expired-ts MS]`
+
+Prints the `old_verify_keys` entry for a signing key file that is being
+replaced, as JSON: its key ID, public key and `expired_ts` (default: now). See
+[Rotating the signing key](#rotating-the-signing-key).
 
 ### `fcs migrate`
 
@@ -194,11 +218,9 @@ client prefix (the client API is at `/_matrix/client`). uvicorn runs with
 `proxy_headers=True` and `timeout_graceful_shutdown=5`, so long-polling `/sync`
 requests don't delay shutdown for their full timeout.
 
-There is also a hidden `--workers` option (default 1). With a SQLite database
-and `--workers > 1` the command exits with an error. The value is not passed to
-uvicorn, so `fcs run` always runs one process. To run several workers, run
-several `fcs run` processes (or your own uvicorn/gunicorn setup) against
-Postgres and Redis.
+`fcs run` always runs one process; there is no `--workers` option. To run
+several workers, run several `fcs run` processes (or your own uvicorn/gunicorn
+setup) against Postgres and Redis.
 
 ### `fcs mock-oidc`
 
@@ -224,15 +246,14 @@ The image is based on `python:3.13-slim`:
    helpers, agents, metrics, tracing).
 3. Creates user `fcs` (uid 10001) and a `/data` volume owned by it, and runs as
    that user.
-4. Sets `FCS_SIGNING_KEY_PATH=/data/signing.key` and
-   `FCS_MEDIA__STORE_PATH=/data/media`, so the key is created on first start and
-   persisted with media in the volume.
+4. Sets `FCS_DATABASE_URL=sqlite+aiosqlite:////data/fcs.db`,
+   `FCS_SIGNING_KEY_PATH=/data/signing.key` and `FCS_MEDIA__STORE_PATH=/data/media`,
+   so the database, the key (created on first start) and media all persist in
+   the volume.
 5. Exposes port 8008 and runs `fcs run --host 0.0.0.0 --port 8008`.
 
-You still need to set at least `FCS_SERVER_NAME`, and normally
-`FCS_DATABASE_URL`, `FCS_REDIS_URL` and the `FCS_AUTH__...` settings. The default
-database URL would put a SQLite file in the working directory `/app`, which the
-`fcs` user cannot write to; use Postgres or point it at `/data`.
+You still need to set at least `FCS_SERVER_NAME` and the `FCS_AUTH__...`
+settings, and for production `FCS_DATABASE_URL` (Postgres) and `FCS_REDIS_URL`.
 
 ### Building behind a TLS-inspecting proxy
 

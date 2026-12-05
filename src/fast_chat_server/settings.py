@@ -21,6 +21,13 @@ from fast_chat_server.core.room_versions import CREATABLE_ROOM_VERSIONS, DEFAULT
 DEFAULT_SPEC_VERSIONS = [f"v1.{n}" for n in range(1, 13)]
 
 
+class OldVerifyKey(BaseModel):
+    """A signing key this server used before, published in ``old_verify_keys``."""
+
+    key: str  # the public key, unpadded base64
+    expired_ts: int  # when the server stopped signing with it, in ms
+
+
 class FederationSettings(BaseModel):
     mode: Literal["allowlist", "open", "disabled"] = "allowlist"
     allowlist: list[str] = Field(default_factory=list)
@@ -84,6 +91,8 @@ class AuthSettings(BaseModel):
 class MediaSettings(BaseModel):
     store_path: Path = Path("media_store")
     max_upload_bytes: int = 50 * 1024 * 1024
+    # Total bytes one user may have uploaded (None: no limit).
+    max_bytes_per_user: int | None = None
     # Spec v1.11 deprecates unauthenticated /_matrix/media/v3/download; off by default.
     allow_unauthenticated_download: bool = False
 
@@ -131,6 +140,10 @@ class Settings(BaseSettings):
     signing_key: SecretStr | None = None
     signing_key_path: Path | None = None
     key_validity_period_ms: int = 24 * 60 * 60 * 1000
+    # Keys this server signed with before a rotation, by key ID ("ed25519:<version>"),
+    # so other servers can still verify the events signed with them. `fcs
+    # retire-key` prints an entry for a key file.
+    old_verify_keys: dict[str, OldVerifyKey] = Field(default_factory=dict)
 
     default_room_version: str = DEFAULT_ROOM_VERSION
     encryption: Literal["disabled", "allowed"] = "disabled"
@@ -153,6 +166,18 @@ class Settings(BaseSettings):
         except InvalidIdError as exc:
             raise ValueError(str(exc)) from None
         return value
+
+    @field_validator("old_verify_keys")
+    @classmethod
+    def _valid_old_keys(cls, keys: dict[str, OldVerifyKey]) -> dict[str, OldVerifyKey]:
+        from fast_chat_server.core.signing import SignatureError, VerifyKey
+
+        for key_id, old in keys.items():
+            try:
+                VerifyKey.from_base64(key_id, old.key)
+            except SignatureError as exc:
+                raise ValueError(f"old_verify_keys: {exc}") from None
+        return keys
 
     @field_validator("public_baseurl")
     @classmethod

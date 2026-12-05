@@ -30,6 +30,7 @@ from fast_chat_server.storage.models import (
     AccountData,
     CurrentStateEvent,
     Event,
+    ForgottenRoom,
     Receipt,
 )
 from fast_chat_server.storage.streams import current_stream_position
@@ -173,6 +174,7 @@ class SyncService:
                 )
             ).all()
 
+            forgotten = await forgotten_rooms(session, user_id)
             join: dict[str, Any] = {}
             invite: dict[str, Any] = {}
             leave: dict[str, Any] = {}
@@ -208,6 +210,7 @@ class SyncService:
                     membership in ("leave", "ban")
                     and since_pos is not None
                     and member_pos > since_pos
+                    and forgotten.get(room_id) != event_id
                 ):
                     leave[room_id] = await self._left_room(
                         session, serializer, requester, room_id, since_pos, member_pos, limit
@@ -413,7 +416,7 @@ class SyncService:
         """Highest stream position the user may see (None = no limit). Raises if none."""
         row = (
             await session.execute(
-                select(CurrentStateEvent.membership, Event.stream_ordering)
+                select(CurrentStateEvent.membership, Event.stream_ordering, Event.event_id)
                 .join(Event, Event.event_id == CurrentStateEvent.event_id)
                 .where(
                     CurrentStateEvent.room_id == room_id,
@@ -424,8 +427,13 @@ class SyncService:
         ).one_or_none()
         if row is None or row[0] not in ("join", "leave", "ban"):
             raise MatrixError(403, ErrCode.FORBIDDEN, "You are not in this room")
-        membership, pos = row
-        return None if membership == "join" else int(pos)
+        membership, pos, event_id = row
+        if membership == "join":
+            return None
+        forgotten = await session.get(ForgottenRoom, (user_id, room_id))
+        if forgotten is not None and forgotten.membership_event_id == event_id:
+            raise MatrixError(403, ErrCode.FORBIDDEN, "You have forgotten this room")
+        return int(pos)
 
     async def messages(
         self,
@@ -576,3 +584,13 @@ class SyncService:
                 "end": f"t{after[-1].stream_ordering if after else pos}",
             }
         return result
+
+
+async def forgotten_rooms(session: AsyncSession, user_id: str) -> dict[str, str]:
+    """Rooms the user forgot: room ID -> the membership event they forgot at."""
+    rows = await session.execute(
+        select(ForgottenRoom.room_id, ForgottenRoom.membership_event_id).where(
+            ForgottenRoom.user_id == user_id
+        )
+    )
+    return {room_id: event_id for room_id, event_id in rows.all()}

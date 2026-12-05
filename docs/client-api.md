@@ -117,7 +117,7 @@ workers they need Redis.
 | POST | `/v3/rooms/{roomId}/kick` | yes | Sends `leave` for the target |
 | POST | `/v3/rooms/{roomId}/ban` | yes | Sends `ban` for the target |
 | POST | `/v3/rooms/{roomId}/unban` | yes | Sends `leave` for the target |
-| POST | `/v3/rooms/{roomId}/forget` | yes | No-op, returns `{}` |
+| POST | `/v3/rooms/{roomId}/forget` | yes | Only after leaving or being banned (400 otherwise; 404 if never in the room). Hides the room from `/sync`'s `leave` section and closes its history (403) until the user joins again |
 | GET | `/v3/joined_rooms` | yes | From `current_state_events` |
 
 ### Rooms: sending and reading
@@ -125,8 +125,8 @@ workers they need Redis.
 | Method | Path | Auth | Notes |
 |---|---|---|---|
 | PUT | `/v3/rooms/{roomId}/send/{eventType}/{txnId}` | yes | Idempotent per `(user, device, txnId)` |
-| PUT | `/v3/rooms/{roomId}/redact/{eventId}/{txnId}` | yes | `redacts` in content, and at top level for non-v11 rooms |
-| PUT | `/v3/rooms/{roomId}/state/{eventType}[/{stateKey}]` | yes | `m.room.member` refused (use membership endpoints); `m.room.canonical_alias` aliases must resolve to this room |
+| PUT | `/v3/rooms/{roomId}/redact/{eventId}/{txnId}` | yes | 403 unless the sender may redact the target (own event, or the `redact` power level); `redacts` placed per the room version's `redacts_in_content` |
+| PUT | `/v3/rooms/{roomId}/state/{eventType}[/{stateKey}]` | yes | `m.room.member` refused with 403 (use membership endpoints); `m.room.canonical_alias` aliases must resolve to this room |
 | GET | `/v3/rooms/{roomId}/state` | yes | Current state; joined, left or banned users |
 | GET | `/v3/rooms/{roomId}/state/{eventType}[/{stateKey}]` | yes | Content, or the whole event with `format=event` |
 | GET | `/v3/rooms/{roomId}/members` | yes | Current member events; `membership` / `not_membership` filters |
@@ -139,7 +139,7 @@ workers they need Redis.
 
 | Method | Path | Auth | Notes |
 |---|---|---|---|
-| PUT | `/v3/rooms/{roomId}/typing/{userId}` | yes | Must be joined; `timeout` capped at 120 s |
+| PUT | `/v3/rooms/{roomId}/typing/{userId}` | yes | Must be joined; `timeout` capped at 120 s, 400 `M_INVALID_PARAM` if not an integer |
 | POST | `/v3/rooms/{roomId}/receipt/{receiptType}/{eventId}` | yes | `m.read`, `m.read.private` (receipts) or `m.fully_read` (room account data) |
 | POST | `/v3/rooms/{roomId}/read_markers` | yes | `m.fully_read`, `m.read`, `m.read.private` |
 
@@ -147,12 +147,12 @@ workers they need Redis.
 
 | Method | Path | Auth | Notes |
 |---|---|---|---|
-| GET | `/v3/directory/room/{roomAlias}` | no | Local lookup, or federation query for remote aliases |
+| GET | `/v3/directory/room/{roomAlias}` | no | Local lookup (`servers` is this server, then the room's other servers), or federation query for remote aliases (`servers` as the remote server returned them) |
 | PUT | `/v3/directory/room/{roomAlias}` | yes | Local aliases only; requester must be joined to the room; 409 `M_ROOM_IN_USE` if taken |
 | DELETE | `/v3/directory/room/{roomAlias}` | yes | Creator, a server admin, or power level 50 or more |
 | GET | `/v3/directory/list/room/{roomId}` | no | `public` / `private` |
 | PUT | `/v3/directory/list/room/{roomId}` | yes | Any joined member can change it |
-| GET | `/v3/publicRooms` | no | Public rooms on this server, sorted by joined members; `limit` |
+| GET | `/v3/publicRooms` | no | Public rooms on this server, sorted by joined members; `limit`; `total_room_count_estimate` counts every match, not just the page |
 | POST | `/v3/publicRooms` | yes | Adds `filter.generic_search_term` (substring of the entry's JSON) |
 
 ### Profile, account data, users, devices

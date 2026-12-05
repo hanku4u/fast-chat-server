@@ -93,7 +93,9 @@ class FederationClient:
         if content is not None:
             request["content"] = content
         key = self.server.signing_key
-        signed = sign_json(request, settings.server_name, key)
+        # Not strict: a transaction can carry PDUs of room versions 1-5, which may hold
+        # floats and large integers. For anything else the bytes are the same.
+        signed = sign_json(request, settings.server_name, key, strict=False)
         sig = signed["signatures"][settings.server_name][key.key_id]
         return (
             f'X-Matrix origin="{settings.server_name}",destination="{destination}",'
@@ -121,7 +123,7 @@ class FederationClient:
         headers = {"Content-Type": "application/json"}
         if signed:
             headers["Authorization"] = self.authorization(method, destination, uri, content)
-        body = encode_canonical_json(content) if content is not None else None
+        body = encode_canonical_json(content, strict=False) if content is not None else None
         endpoint = endpoint_label(path)
         metrics, tracing = self.server.metrics, self.server.tracing
         start = time.perf_counter()

@@ -39,15 +39,15 @@ matrix.agents.register(helpdesk)
 `MatrixServer.agents` (in `app.py`) creates the `AgentRuntime` lazily on first
 access. The runtime's constructor registers the catalogue router with
 `server.add_fcs_router()`, a startup hook, a shutdown hook and an event listener.
-`add_fcs_router()` raises `RuntimeError` once `install()` or `asgi_app` has been
-called, so **touch `matrix.agents` before installing the server into the host
-app**. In practice: build the server, register agents, then call
-`matrix.install(app, ...)`.
+`add_fcs_router()` also works after `install()` (it adds the routes to the
+already mounted app), so `matrix.agents` may be first used before or after
+`install()`. It raises `RuntimeError` if first used once the server has started:
+**register agents before the host app starts**.
 
 `register()` sets `agent.user_id` to `@<localpart>:<server_name>` and raises
 `ValueError` if that user ID is already registered. Registering after startup is
 supported by the runtime (it provisions the user in the background), but only if
-the runtime already existed before `install()`.
+the runtime already existed before startup.
 
 ## `MatrixAgent`
 
@@ -165,11 +165,12 @@ busy rooms with many threads, the 4x over-fetch can leave fewer than
   a request.
 - Only events of type `m.room.message` with a non-empty string `body` are used.
 
-For a command trigger, the last message is rebuilt with the prefix removed. If
-the converted history does not end in a request (for example an `on.event`
-trigger for a non-message event), the runtime adds a prompt
-`"Event received: {...}"` with the event's `type`, `sender`, `state_key` and
-`content` as JSON.
+For a command trigger, the last message is rebuilt with the prefix removed. When
+the triggering event is not a message (an `on.event` trigger for another event
+type), or the history is empty, the runtime adds a prompt `"Event received:
+{...}"` with the event's `type`, `sender`, `state_key` and `content` as JSON. It
+is added even when the history already ends with an unanswered message, so the
+model always sees the event that started the run.
 
 Each run also gets per-run instructions: the agent's display name and user ID,
 the room name (from `m.room.name`, if set), who it is answering, and "Reply with
@@ -201,7 +202,9 @@ For each event:
 2. Events sent by any registered agent are ignored, so agents never answer each
    other or themselves.
 3. **Approvals.** Reactions, and messages with an `m.in_reply_to` target, are
-   checked against pending approvals first (see below).
+   checked against pending approvals first (see below). A thread message whose
+   relation has `is_falling_back: true` is not a reply: its `m.in_reply_to` is
+   only the fallback for clients without threads.
 4. **Triggers.** For each agent that is joined to the room, allowed in it, and
    trusts the sender, the first matching trigger starts a run, unless the agent
    is rate-limited in that room.
@@ -210,8 +213,8 @@ For each event:
 
 `_sender_trusted()` accepts a sender whose server name is the local server, or
 any sender when the agent has `trust_remote_users=True`. This applies to invites
-and to triggers. The approval check does not look at `trust_remote_users`; it
-only uses power levels.
+to triggers and to approvals: without `trust_remote_users`, a remote user's
+approval or denial is ignored whatever their power level.
 
 ### Rate limiting
 
@@ -257,13 +260,17 @@ Each run inserts a row in `agent_runs` (`storage/models.py`) with status
 | `status` | `running`, `done`, `awaiting_approval` or `error` |
 | `model` | `MatrixAgent.model_name` at start |
 | `input_tokens`, `output_tokens`, `requests`, `tool_calls` | From Pydantic AI usage, added up across the original and resumed parts of a run |
-| `error` | `repr()` of the exception, or `"cancelled"` |
+| `active_ms` | Time spent running, added up across the parts of a run; the wait for an approval is not included |
+| `error` | `repr()` of the exception, `"cancelled"`, `"interrupted"` or `"could not send the approval request"` |
 | `created_ts`, `finished_ts` | Milliseconds |
 
 On failure, the agent sends an `m.notice` "Sorry, something went wrong while
 answering." and records `status="error"`. If a run is cancelled (shutdown), it is
-recorded as `error`/`cancelled` and no notice is sent. There is no admin API for
-runs yet; query the table directly.
+recorded as `error`/`cancelled` and no notice is sent. At startup, runs still
+`running` that started more than 30 minutes ago (`STALE_RUN_MS`) were left by a
+process that crashed or was killed; they are marked `error`/`interrupted`.
+Younger ones may belong to another live worker and are left alone. There is no
+admin API for runs yet; query the table directly.
 
 ### The `fcs.agent` content field
 
@@ -289,7 +296,9 @@ DeferredToolRequests]`). The runtime then:
    (`tool_call_id`, `tool_name`, `args`), `approve_key`, `deny_key` and
    `min_power_level`, so custom clients can render buttons.
 2. Stores an `AgentPendingApproval` row keyed by the notice's event ID, with the
-   serialized message history and the pending calls. It survives restarts.
+   serialized message history and the pending calls. It survives restarts. If
+   the notice could not be sent, nothing is stored and the run ends as `error`
+   ("could not send the approval request"): nobody could approve it.
 3. Finishes the run record as `awaiting_approval`.
 
 A decision is either an `m.reaction` on the notice or a message whose
@@ -309,12 +318,16 @@ across workers sharing the database.
 The run then resumes under the same `run_id` with `DeferredToolResults`: all
 calls approved, or all denied with `ToolDenied("The tool call was denied by
 <user>.")`. There is no per-call decision. The answer is sent as a reply to the
-approval notice (in the thread, if the run was in one). A resumed run can ask for
-approval again.
+approval notice (in the thread, if the run was in one). The resumed part gets the
+same per-run instructions as the first. A resumed run can ask for approval
+again. If it is cancelled (shutdown) before it finishes, the pending approval is
+stored again and the run goes back to `awaiting_approval`, so it can be decided
+after the restart.
 
-Because many clients set `m.in_reply_to` on thread messages as a fallback to the
-latest thread event, a plain "yes" typed in a thread right after the notice can
-count as an approval.
+Many clients set `m.in_reply_to` on thread messages as a fallback pointing at the
+latest thread event. Such messages (`is_falling_back: true`) are not treated as
+replies, so a plain "yes" typed in the thread does not approve anything; react,
+or reply to the notice explicitly.
 
 ## Agent catalogue (`api.py`)
 
@@ -331,11 +344,11 @@ returns:
 
 ## Observability
 
-- **Metrics**, in `_finish_run()`: `fcs_agent_runs_total{agent, status}` on every
-  status change (so a run that waits for approval counts once as
-  `awaiting_approval` and once more as `done` or `error`),
-  `fcs_agent_run_duration_seconds{agent}` for every final status (measured from
-  `created_ts`, so it includes time spent waiting for approval), and
+- **Metrics**, in `_finish_run()`: `fcs_agent_runs_total{agent, status}` once
+  per run, with its final status (`done` or `error`);
+  `fcs_agent_approval_requests_total{agent}` each time a run pauses for approval;
+  `fcs_agent_run_duration_seconds{agent}` once per finished run, from the run's
+  `active_ms` (time spent running, not waiting for a human); and
   `fcs_agent_tokens_total{agent, kind}` with `kind` `input` or `output`. See
   `docs/observability.md`.
 - **Tracing**: each `agent.run(...)` gets
@@ -377,7 +390,7 @@ async def restart_service(ctx: RunContext[AgentContext[None]], name: str) -> str
     return f"{name} restarted"
 
 
-matrix.agents.register(ops)    # before install()
+matrix.agents.register(ops)    # before the app starts
 matrix.install(app, client_prefix="/chat")
 ```
 
@@ -413,7 +426,8 @@ provisioning) has finished, raising `TimeoutError("agents still busy")` past the
 deadline. `TestHomeserver.agents_idle()` wraps it. It is meant for tests.
 
 On shutdown, the runtime stops accepting events and cancels all its tasks, then
-waits for them. In-flight `_run` jobs record `error`/`cancelled`.
+waits for them. In-flight `_run` jobs record `error`/`cancelled`; resumed runs
+put their approval back (see Approvals).
 
 ## Limitations
 
@@ -424,14 +438,9 @@ waits for them. In-flight `_run` jobs record `error`/`cancelled`.
   No queue on the bus is used (PLAN 7.3 describes one).
 - **Ordering within a process** is best effort: each event gets its own task,
   and the task reads room state from the database before reaching the lock.
-- **Lost work.** A run interrupted by a crash stays `running` in `agent_runs`.
-  A resumed run cancelled at shutdown has already deleted its pending approval,
-  so it cannot be approved again, and its record stays `awaiting_approval`.
-- **Resumed runs** do not get the per-run instructions (room name, requester).
-- **Event triggers in message mode.** The `"Event received"` prompt is only added
-  when history does not end in a user message. With `on.event` in a direct
-  message or with `reply_mode="message"`/`"reply"`, a preceding unanswered user
-  message can make the model miss the event entirely.
+- **Lost work.** A run interrupted by a crash is not retried: it is marked
+  `error`/`interrupted` at the next startup (after 30 minutes), and nobody is
+  told in the room.
 - **Approval feedback.** Unauthorized decisions get no reply. The notice text
   mentions only reactions, though replies work too.
 - Not built yet (PLAN section 7): streaming replies with `m.replace` edits (the

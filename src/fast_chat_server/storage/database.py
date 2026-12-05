@@ -44,8 +44,9 @@ class Database:
         if self.is_sqlite:
             if self.in_memory:
                 # One shared connection, or every session sees a different empty DB.
-                # Sessions then share a transaction too, so all of them (reads
-                # included) take the lock: in-memory SQLite is for experiments only.
+                # Sessions then share a transaction too, so reads take the lock as
+                # well, except a read inside a write that already holds it (which
+                # would deadlock). In-memory SQLite is for experiments only.
                 kwargs["poolclass"] = StaticPool
                 kwargs["connect_args"] = {"check_same_thread": False}
         else:

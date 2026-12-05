@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections import deque
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Query
-from sqlalchemy import select
+from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 
 from fast_chat_server.api.deps import Body, Server
 from fast_chat_server.core.ids import InvalidIdError, RoomAlias, UserID
@@ -31,9 +33,14 @@ from fast_chat_server.storage.models import (
 )
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 MAX_PDUS = 50
 MAX_EDUS = 100
+# Inbound transaction IDs are kept a day (senders retry for far less), and pruned
+# at most once an hour per process.
+TXN_RETENTION_MS = 24 * 3600 * 1000
+TXN_PRUNE_INTERVAL_MS = 3600 * 1000
 
 
 async def _origin_joined_now(session: Any, origin: str, room_id: str) -> bool:
@@ -107,16 +114,28 @@ def _pdu(row: Event) -> dict[str, Any]:
 async def send_transaction(
     server: Server, origin: Origin, txn_id: str, body: Body
 ) -> dict[str, Any]:
-    async with server.db.read() as session:
-        seen = await session.get(FederationInboundTxn, (origin, txn_id))
-    if seen is not None:
-        return dict(json.loads(seen.response))
     pdus = body.get("pdus") or []
     edus = body.get("edus") or []
     if not isinstance(pdus, list) or not isinstance(edus, list):
         raise MatrixError(400, ErrCode.BAD_JSON, "pdus and edus must be lists")
     if len(pdus) > MAX_PDUS or len(edus) > MAX_EDUS:
         raise MatrixError(400, ErrCode.TOO_LARGE, "Too many PDUs or EDUs")
+    inbound = server.federation.inbound
+    # A retry can arrive while the original is still being processed: one at a time,
+    # and the second gets the stored answer.
+    async with inbound.transaction_lock(origin, txn_id):
+        async with server.db.read() as session:
+            seen = await session.get(FederationInboundTxn, (origin, txn_id))
+        if seen is not None:
+            return dict(json.loads(seen.response))
+        response = await _process_transaction(server, origin, pdus, edus)
+        await _store_transaction(server, origin, txn_id, response)
+    return response
+
+
+async def _process_transaction(
+    server: Any, origin: str, pdus: list[Any], edus: list[Any]
+) -> dict[str, Any]:
     inbound = server.federation.inbound
     results: dict[str, Any] = {}
     for pdu in pdus:
@@ -136,16 +155,40 @@ async def send_transaction(
             outcome = "rejected"
         server.metrics.federation_pdus_received.labels(origin, outcome).inc()
     for edu in edus:
-        if isinstance(edu, dict):
+        if not isinstance(edu, dict):
+            continue
+        try:
             await inbound.handle_edu(origin, edu)
-    response = {"pdus": results}
-    async with server.transaction() as session:
-        session.add(
-            FederationInboundTxn(
-                origin=origin, txn_id=txn_id, response=json.dumps(response), received_ts=now_ms()
+        except Exception:  # EDUs are best effort: never fail the PDUs with them
+            logger.exception("ignoring EDU %s from %s", edu.get("edu_type"), origin)
+    return {"pdus": results}
+
+
+async def _store_transaction(
+    server: Any, origin: str, txn_id: str, response: dict[str, Any]
+) -> None:
+    """Remember the answer for retries, and now and then forget old transactions."""
+    now = now_ms()
+    try:
+        async with server.transaction() as session:
+            session.add(
+                FederationInboundTxn(
+                    origin=origin, txn_id=txn_id, response=json.dumps(response), received_ts=now
+                )
             )
-        )
-    return response
+    except IntegrityError:
+        # Another worker processed the same transaction concurrently. Handling PDUs
+        # is idempotent, so both answers are valid.
+        pass
+    inbound = server.federation.inbound
+    if now - inbound.last_txn_prune_ms >= TXN_PRUNE_INTERVAL_MS:
+        inbound.last_txn_prune_ms = now
+        async with server.transaction() as session:
+            await session.execute(
+                delete(FederationInboundTxn).where(
+                    FederationInboundTxn.received_ts < now - TXN_RETENTION_MS
+                )
+            )
 
 
 # --- reading events and state --------------------------------------------------------
