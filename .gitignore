@@ -13,3 +13,4 @@ build/
 *.signing.key
 .env
 dump.rdb
+*.log
