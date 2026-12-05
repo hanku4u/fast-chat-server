@@ -1,7 +1,8 @@
-"""Login (GitLab SSO + login tokens), refresh, logout, whoami."""
+"""Login (GitLab SSO + login tokens), dev registration, refresh, logout, whoami."""
 
 from __future__ import annotations
 
+import secrets
 from typing import Any
 
 from fastapi import APIRouter
@@ -75,6 +76,59 @@ async def login(server: Server, body: Body) -> dict[str, Any]:
         )
     result["home_server"] = server.settings.server_name
     result["well_known"] = {"m.homeserver": {"base_url": server.client_base_url}}
+    return result
+
+
+@router.post("/v3/register")
+async def register(server: Server, body: Body, kind: str = "user") -> dict[str, Any]:
+    """Only with ``auth.dev_login``: a new temporary user with a random name.
+
+    User-interactive auth with the single ``m.login.dummy`` stage. A requested
+    ``username`` and ``password`` are ignored: the server picks the name, and
+    there is no password, so a temporary user can't sign in again after signing out.
+    """
+    if not server.settings.auth.dev_login:
+        raise MatrixError(403, ErrCode.FORBIDDEN, "Registration is disabled")
+    if kind != "user":
+        raise MatrixError(403, ErrCode.GUEST_ACCESS_FORBIDDEN, "Guest access is not supported")
+    auth = body.get("auth")
+    if not isinstance(auth, dict) or auth.get("type") != "m.login.dummy":
+        # The first step of user-interactive auth: which stages to complete.
+        raise MatrixError(
+            401,
+            ErrCode.UNAUTHORIZED,
+            "Complete the m.login.dummy stage",
+            session=secrets.token_urlsafe(16),
+            flows=[{"stages": ["m.login.dummy"]}],
+            params={},
+            completed=[],
+        )
+    device_id = body.get("device_id")
+    if device_id is not None and (
+        not isinstance(device_id, str) or not 0 < len(device_id) <= MAX_DEVICE_ID_LENGTH
+    ):
+        raise MatrixError(
+            400,
+            ErrCode.INVALID_PARAM,
+            f"device_id must be a string of 1 to {MAX_DEVICE_ID_LENGTH} characters",
+        )
+    display_name = body.get("initial_device_display_name")
+    if display_name is not None and not isinstance(display_name, str):
+        raise MatrixError(
+            400, ErrCode.INVALID_PARAM, "initial_device_display_name must be a string"
+        )
+    async with server.transaction() as session:
+        user_id = await server.auth.create_dev_user(session)
+        if body.get("inhibit_login") is True:
+            return {"user_id": user_id, "home_server": server.settings.server_name}
+        result = await server.auth.issue_tokens(
+            session,
+            user_id,
+            device_id=device_id,
+            device_display_name=display_name,
+            want_refresh=bool(body.get("refresh_token")),
+        )
+    result["home_server"] = server.settings.server_name
     return result
 
 

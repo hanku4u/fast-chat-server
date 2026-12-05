@@ -63,6 +63,8 @@ function serverEnv(name, ownPort, peer, peerPort, data) {
     FCS_AUTH__GITLAB__ALLOWED_GROUPS: JSON.stringify([name]),
     FCS_AUTH__GITLAB__ADMIN_GROUPS: JSON.stringify([name === "eng" ? "eng/chat-admins" : "sales"]),
     FCS_AUTH__SSO_REDIRECT_ALLOWLIST: JSON.stringify([`http://localhost:${ownPort}/*`]),
+    // The temporary-user sign-in (local development) is tested on eng.
+    FCS_AUTH__DEV_LOGIN: name === "eng" ? "true" : "false",
     DEMO_WEB_DIR: CLIENT_DIST,
   };
 }

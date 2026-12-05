@@ -8,7 +8,8 @@ federating servers and scripted agents.
 
 - **Sign-in** with GitLab SSO, using refresh tokens (legacy `/v3/refresh`;
   matrix-js-sdk only refreshes OAuth 2 tokens itself). Sign out of this device or
-  everywhere.
+  everywhere. When the server has `auth.dev_login` on (local development),
+  "Continue as a temporary user" signs in as a new user with a random name.
 - **Rooms:** create (public or private, with invites), explore and join from the
   room directory, accept or decline invites, direct chats, leave.
 - **Messages:**

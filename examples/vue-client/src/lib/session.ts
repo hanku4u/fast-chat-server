@@ -78,6 +78,33 @@ export function startLogin(): void {
   location.href = anon.getSsoLoginUrl(callbackUrl(), "sso", "gitlab");
 }
 
+/**
+ * For local development (the server's auth.dev_login): register a new temporary user
+ * with a random name, with no credentials, and sign in as it.
+ */
+export async function devLogin(): Promise<void> {
+  const res = await fetch(`${config.value.homeserverUrl}/_matrix/client/v3/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      auth: { type: "m.login.dummy" },
+      refresh_token: true,
+      initial_device_display_name: `Web client (${navigator.platform || "browser"})`,
+    }),
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
+  const session: StoredSession = {
+    userId: body.user_id,
+    deviceId: body.device_id,
+    accessToken: body.access_token,
+    refreshToken: body.refresh_token,
+    expiresAt: body.expires_in_ms ? Date.now() + body.expires_in_ms : undefined,
+  };
+  save(session);
+  await start(session);
+}
+
 /** Step 2: back from GitLab with ?loginToken=..., or a stored session. */
 export async function resumeSession(): Promise<boolean> {
   const params = new URLSearchParams(location.search);
