@@ -202,7 +202,8 @@ process for tests, including partitions between them (see
   several workers, typing is per worker, and a room's agent jobs are ordered per
   worker only.
 - GitLab group membership is checked at login, not when tokens are refreshed.
-- The Dockerfile and `docker-compose.yml` have not been built or run yet.
+- `docker-compose.yml` has been run end to end (SSO login, rooms, messages) with
+  Redis standing in for Dragonfly; the Dragonfly image itself is untested.
 
 ## Development
 
