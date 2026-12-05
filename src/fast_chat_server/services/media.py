@@ -34,6 +34,10 @@ class MediaService:
     def _path(self, media_id: str) -> Path:
         return self.root / media_id[:2] / media_id
 
+    def delete_file(self, media_id: str) -> None:
+        if _MEDIA_ID.match(media_id):
+            self._path(media_id).unlink(missing_ok=True)
+
     async def upload(
         self, user_id: str, data: bytes, content_type: str, filename: str | None
     ) -> str:

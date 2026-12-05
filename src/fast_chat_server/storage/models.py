@@ -396,3 +396,30 @@ class RemoteServerKey(Base):
     expired_ts: Mapped[int | None] = mapped_column(BigInteger)
     fetched_from: Mapped[str] = mapped_column(String(255))
     fetched_ts: Mapped[int] = mapped_column(BigInteger)
+
+
+# --- administration ---------------------------------------------------------------
+
+
+class BlockedRoom(Base):
+    """Rooms an admin shut down: local users can't join or be invited to them."""
+
+    __tablename__ = "blocked_rooms"
+
+    room_id: Mapped[str] = mapped_column(ID, primary_key=True)
+    blocked_by: Mapped[str] = mapped_column(ID)
+    reason: Mapped[str | None] = mapped_column(Text)
+    blocked_ts: Mapped[int] = mapped_column(BigInteger)
+
+
+class AdminAuditEntry(Base):
+    """Every change made through the admin API: who, what, when."""
+
+    __tablename__ = "admin_audit"
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    ts: Mapped[int] = mapped_column(BigInteger, index=True)
+    admin: Mapped[str] = mapped_column(ID)
+    action: Mapped[str] = mapped_column(String(64))
+    target: Mapped[str] = mapped_column(String(255), index=True)
+    detail: Mapped[str] = mapped_column(Text)  # JSON

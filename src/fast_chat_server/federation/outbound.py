@@ -112,9 +112,15 @@ class OutboundSender:
             parts.append(f"{d} ({worker}, {len(self._edus[d])} EDUs queued)")
         return ", ".join(parts)
 
-    def retry_now(self, destination: str) -> None:
-        """Stop backing off from ``destination`` (it just contacted us, so it's up)."""
-        if destination not in self._backing_off:
+    def is_backing_off(self, destination: str) -> bool:
+        return destination in self._backing_off
+
+    def retry_now(self, destination: str, *, force: bool = False) -> None:
+        """Stop backing off from ``destination`` (it just contacted us, so it's up).
+
+        ``force`` also wakes a destination that isn't backing off (admin retry).
+        """
+        if destination not in self._backing_off and not force:
             return
         self._backing_off.discard(destination)
         self._pokes.setdefault(destination, asyncio.Event()).set()

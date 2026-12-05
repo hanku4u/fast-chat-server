@@ -304,6 +304,8 @@ class MembershipHandler:
                 f"Room version {version_id} is not supported",
                 room_version=version_id,
             )
+        async with self.server.db.read() as session:
+            await self.server.rooms.ensure_not_blocked(session, room_id)
         version = get_room_version(version_id)
         try:
             event = await self._inbound.verified(body.get("event"), version)
@@ -347,6 +349,8 @@ class MembershipHandler:
             room = await session.get(Room, room_id)
             if room is None or not await self.local_users_joined(session, room_id):
                 raise MatrixError(404, ErrCode.NOT_FOUND, "This server is not in the room")
+            if kind != "leave":
+                await self.server.rooms.ensure_not_blocked(session, room_id)
             if kind == "join" and room.room_version not in versions:
                 raise MatrixError(
                     400,

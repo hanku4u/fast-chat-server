@@ -13,7 +13,7 @@ from fast_chat_server.core.room_versions import CREATABLE_ROOM_VERSIONS, get_roo
 from fast_chat_server.errors import ErrCode, MatrixError
 from fast_chat_server.services.events import TxnKey
 from fast_chat_server.services.util import now_ms
-from fast_chat_server.storage.models import CurrentStateEvent, Room, User
+from fast_chat_server.storage.models import BlockedRoom, CurrentStateEvent, Room, User
 from fast_chat_server.storage.models import RoomAlias as RoomAliasRow
 
 if TYPE_CHECKING:
@@ -347,6 +347,12 @@ class RoomService:
             return None if room is not None else []
         return remote
 
+    async def ensure_not_blocked(self, session: AsyncSession, room_id: str) -> None:
+        if await session.get(BlockedRoom, room_id) is not None:
+            raise MatrixError(
+                403, ErrCode.FORBIDDEN, "This room has been blocked by a server administrator"
+            )
+
     async def join(
         self, user_id: str, room_id_or_alias: str, servers: list[str] | None = None
     ) -> str:
@@ -372,6 +378,8 @@ class RoomService:
             except InvalidIdError as exc:
                 raise MatrixError(400, ErrCode.INVALID_PARAM, str(exc)) from None
         if not room_id.startswith("#"):
+            async with self.server.db.read() as session:
+                await self.ensure_not_blocked(session, room_id)
             remote = await self._remote_join_servers(user_id, room_id, servers)
             if remote == []:
                 raise MatrixError(404, ErrCode.NOT_FOUND, "Room not found")
@@ -380,6 +388,7 @@ class RoomService:
         async with self.server.transaction() as session:
             if room_id.startswith("#"):
                 room_id = await self.resolve_alias(session, room_id)
+            await self.ensure_not_blocked(session, room_id)
             room = await self.events.get_room(session, room_id)
             state = await self.events.current_state(session, room_id)
             current = state.get(("m.room.member", user_id))
@@ -447,6 +456,9 @@ class RoomService:
             if servers:  # an invite to a room this server isn't in: reject it remotely
                 await self.server.federation.membership.leave_remote(sender, room_id, servers)
                 return
+        if membership in ("invite", "join", "knock"):
+            async with self.server.db.read() as session:
+                await self.ensure_not_blocked(session, room_id)
         async with self.server.transaction() as session:
             content: dict[str, Any] = {"membership": membership}
             if reason:

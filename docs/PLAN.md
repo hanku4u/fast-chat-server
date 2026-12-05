@@ -334,7 +334,8 @@ the previous one.
 
 ### Phase 4: Hardening and scale (ongoing)
 - Redis backend, multi-worker Postgres deployments, metrics (Prometheus), OpenTelemetry.
-- Admin API (`/_fcs/admin/v1`: users, rooms, media quarantine, federation status).
+- ✅ Admin API (`/_fcs/admin/v1`: users, rooms, media quarantine, federation status,
+  audit log; 2026-12-05).
 - *Deferred unless a frontend team needs it:* Simplified Sliding Sync (MSC4186),
   E2EE relay endpoints (keys upload/query/claim, cross-signing, key backup) and
   E2EE-capable agents.
