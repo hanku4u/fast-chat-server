@@ -24,6 +24,10 @@ class Cache(Protocol):
 
     async def delete(self, key: str) -> None: ...
 
+    async def pop(self, key: str) -> bytes | None:
+        """Get and delete in one atomic step: for values that may be used once."""
+        ...
+
 
 @dataclass
 class Bus:

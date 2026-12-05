@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -185,3 +186,18 @@ async def test_federation_reads_need_a_joined_member(servers: Any) -> None:
             query={"v": [after_leaving], "limit": 10},
         )
     assert err.value.status == 403
+
+
+async def test_login_token_can_be_redeemed_once_concurrently(hs: TestHomeserver) -> None:
+    """#8: two concurrent logins with one login token: only one succeeds."""
+    token = await hs.sso_login_token("bob")
+    anon = hs.anonymous()
+
+    async def login() -> int:
+        resp = await anon.http.post(
+            "/chat/_matrix/client/v3/login", json={"type": "m.login.token", "token": token}
+        )
+        return resp.status_code
+
+    statuses = await asyncio.gather(*(login() for _ in range(5)))
+    assert sorted(statuses) == [200, 403, 403, 403, 403]

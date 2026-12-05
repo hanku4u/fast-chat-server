@@ -214,10 +214,9 @@ class AuthService:
 
     async def consume_login_token(self, token: str) -> str:
         key = f"login_token:{hash_token(token)}"
-        value = await self.server.bus.cache.get(key)
+        value = await self.server.bus.cache.pop(key)
         if value is None:
             raise MatrixError(403, ErrCode.FORBIDDEN, "Invalid or expired login token")
-        await self.server.bus.cache.delete(key)
         return value.decode()
 
     # --- accounts --------------------------------------------------------------------

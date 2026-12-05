@@ -156,10 +156,9 @@ class SsoService:
     async def finish(self, code: str, state: str) -> str:
         """Complete the flow. Returns the URL to redirect the browser to."""
         key = f"sso_state:{state}"
-        raw = await self.server.bus.cache.get(key)
+        raw = await self.server.bus.cache.pop(key)
         if raw is None:
             raise MatrixError(400, ErrCode.FORBIDDEN, "Unknown or expired SSO session")
-        await self.server.bus.cache.delete(key)
         pending = json.loads(raw)
 
         meta = await self.metadata()
