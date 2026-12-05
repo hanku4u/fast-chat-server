@@ -22,9 +22,15 @@ postgres = ["asyncpg>=0.29"]
 redis = ["redis>=5.0"]
 agents = ["pydantic-ai-slim>=1.0"]
 server = ["uvicorn[standard]>=0.30"]
+metrics = ["prometheus-client>=0.20"]
+tracing = [
+    "opentelemetry-api>=1.25",
+    "opentelemetry-sdk>=1.25",
+    "opentelemetry-exporter-otlp-proto-http>=1.25",
+]
 # Test helpers in fast_chat_server.testing (mock GitLab, TestHomeserver).
 testing = ["asgi-lifespan>=2.1"]
-all = ["fast-chat-server[postgres,redis,server,testing,agents]"]
+all = ["fast-chat-server[postgres,redis,server,testing,agents,metrics,tracing]"]
 
 [project.scripts]
 fcs = "fast_chat_server.cli:main"

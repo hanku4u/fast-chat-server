@@ -182,8 +182,12 @@ class InboundHandler:
     async def handle_pdu(self, origin: str, event: dict[str, Any], version: RoomVersion) -> None:
         """Process one verified PDU (from ``verified``). Rejected events are stored,
         then PduError is raised so the sender can be told."""
-        async with self._room_locks[event["room_id"]]:
-            await self._process(origin, event, version, fetch_missing=True)
+        with self.server.tracing.span(
+            "federation.handle_pdu",
+            {"matrix.origin": origin, "matrix.event_type": event.get("type")},
+        ):
+            async with self._room_locks[event["room_id"]]:
+                await self._process(origin, event, version, fetch_missing=True)
 
     async def _process(
         self, origin: str, event: dict[str, Any], version: RoomVersion, *, fetch_missing: bool

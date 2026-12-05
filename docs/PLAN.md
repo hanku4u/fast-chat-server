@@ -333,7 +333,8 @@ cross-worker job ordering. Phases 0, 1, 3 and 2 are on stacked branches, in that
 the previous one.
 
 ### Phase 4: Hardening and scale (ongoing)
-- Redis backend, multi-worker Postgres deployments, metrics (Prometheus), OpenTelemetry.
+- Redis backend, multi-worker Postgres deployments. ✅ Metrics (Prometheus) and
+  OpenTelemetry tracing (2026-12-05).
 - ✅ Admin API (`/_fcs/admin/v1`: users, rooms, media quarantine, federation status,
   audit log; 2026-12-05).
 - *Deferred unless a frontend team needs it:* Simplified Sliding Sync (MSC4186),

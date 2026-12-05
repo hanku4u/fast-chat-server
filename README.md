@@ -162,6 +162,11 @@ See `src/fast_chat_server/settings.py` for the full list.
 | `federation.public_host` | `<server_name>:443` | served as `m.server` in `/.well-known/matrix/server` |
 | `cors.allow_origins` | `["*"]` | narrow this to your frontends' origins |
 | `encryption` | `disabled` | no end-to-end encrypted rooms in v1 |
+| `metrics.enabled` | `false` | Prometheus endpoint (needs the `metrics` extra) |
+| `metrics.path` / `metrics.bearer_token` | `/_fcs/metrics` / unset | on the host app's root; set a token or keep it off the internet |
+| `tracing.enabled` | `false` | OpenTelemetry spans (needs the `tracing` extra) |
+| `tracing.exporter` | `global` | `global` (the host's provider), `otlp` or `console` |
+| `tracing.agent_content` | `false` | put prompts and model replies on agent spans |
 
 ## Federation between departments
 
@@ -188,6 +193,40 @@ order, once it is back, even across restarts.
 `fast_chat_server.testing.harness.FederationNetwork` runs several servers in one
 process for tests, including partitions between them (see
 `tests/integration/test_federation.py`).
+
+## Metrics and tracing
+
+Install `fast-chat-server[metrics,tracing]` (both are in `all`) and set
+`FCS_METRICS__ENABLED=true` and/or `FCS_TRACING__ENABLED=true`.
+
+**Prometheus** scrapes `GET /_fcs/metrics` (with `Authorization: Bearer <token>`
+if `metrics.bearer_token` is set). Routes are labelled by template, never by
+room or user ID. Main series:
+
+| Metric | Labels |
+|---|---|
+| `fcs_http_requests_total`, `fcs_http_request_duration_seconds` | `api` (client, federation, media, admin...), `method`, `route`, `status` |
+| `fcs_http_requests_in_flight` | `api` (open `/sync` long-polls included) |
+| `fcs_events_persisted_total` | `source` (local, federation, backfill), `type` |
+| `fcs_federation_outgoing_requests_total`, `..._duration_seconds` | `destination`, `endpoint`, `result` |
+| `fcs_federation_pdus_received_total` | `origin`, `result` (accepted, rejected) |
+| `fcs_federation_pdus_sent_total`, `fcs_federation_edus_sent_total` | `destination` |
+| `fcs_federation_destination_backing_off` | `destination` (1 while deliveries fail) |
+| `fcs_agent_runs_total`, `fcs_agent_run_duration_seconds`, `fcs_agent_tokens_total` | `agent`, `status` / `kind` |
+
+With several worker processes, set `PROMETHEUS_MULTIPROC_DIR` to a shared,
+empty directory: every worker then serves the totals of all of them.
+
+**OpenTelemetry**: with `tracing.exporter=global` (the default) spans go to the
+tracer provider the host app set up, so they join the host's own traces. Use
+`otlp` to have the server send them itself (configured by the standard
+`OTEL_EXPORTER_OTLP_*` variables), or call
+`matrix.tracing.use_provider(provider)`. You get a span per request, per
+outgoing federation request, per incoming PDU and per `/sync`, plus Pydantic
+AI's spans for each agent run (model calls, tool calls). Trace context is sent
+along with federation requests, so a message can be followed from one
+department's server into the next. Prompts and replies stay out of spans unless
+`tracing.agent_content` is on.
 
 ## Server administration
 
