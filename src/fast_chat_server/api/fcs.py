@@ -23,6 +23,7 @@ async def server_info(server: Server) -> dict[str, Any]:
         "federation": {"mode": settings.federation.mode},
         "encryption": settings.encryption,
         "sso": {"enabled": server.sso.enabled, "provider": "gitlab"},
+        "dev_login": settings.auth.dev_login,
         "default_room_version": settings.default_room_version,
     }
 

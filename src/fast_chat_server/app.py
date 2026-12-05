@@ -246,6 +246,11 @@ class MatrixServer:
             except Exception:
                 logger.exception("cleanup after a failed startup failed")
             raise
+        if self.settings.auth.dev_login:
+            logger.warning(
+                "auth.dev_login is on: anyone who can reach this server can sign in as a "
+                "new temporary user without credentials. Use it for local development only."
+            )
         logger.info(
             "fast-chat-server %s started for %s (db=%s, bus=%s)",
             __version__,

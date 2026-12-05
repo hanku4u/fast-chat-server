@@ -94,6 +94,7 @@ token is required.
 | GET | `/v3/login/sso/redirect`, `/v3/login/sso/redirect/{idpId}` | no | 302 to GitLab; `redirectUrl` must match `auth.sso_redirect_allowlist`; only idp `gitlab` |
 | GET | `{prefix}/_fcs/v1/sso/callback` | no | OIDC callback; checks GitLab groups, provisions the user, 302 to `redirectUrl?loginToken=...` |
 | POST | `/v3/login` | no | Only `m.login.token`. Issues access token (and refresh token if `refresh_token: true`); adds `home_server` and `well_known` |
+| POST | `/v3/register` | no | Only with `auth.dev_login` (local development): user-interactive auth with one `m.login.dummy` stage, then a new temporary user with a random name and its tokens. `username` and `password` are ignored; `kind=guest` is 403 `M_GUEST_ACCESS_FORBIDDEN`. Otherwise 403 `M_FORBIDDEN` |
 | POST | `/v3/refresh` | no | Rotates the refresh token. Reusing a consumed refresh token deletes all tokens of that device (401) |
 | POST | `/v3/logout` | yes | Deletes the current device and its tokens |
 | POST | `/v3/logout/all` | yes | Deletes all access and refresh tokens of the user |

@@ -96,6 +96,7 @@ Allowed methods are `GET, POST, PUT, DELETE, OPTIONS`; allowed headers are
 | `auth.sso_redirect_allowlist` | `list[str]` | `[]` | Allowed SSO `redirectUrl` values. Each is an absolute `http`/`https` URL; `fnmatch` wildcards only after the host (e.g. `https://ui.example/*`) |
 | `auth.access_token_lifetime_seconds` | `int` | `3600` | Lifetime of access tokens issued together with a refresh token |
 | `auth.non_refreshable_token_lifetime_seconds` | `int \| None` | `604800` (7 days) | Lifetime of access tokens issued without a refresh token; `null`: they never expire |
+| `auth.dev_login` | `bool` | `False` | **Local development only.** Anyone who can reach the server can sign in as a new temporary user with a random name, without credentials (`POST /v3/register` with `m.login.dummy`); the client shows "Continue as a temporary user". Works without GitLab configured. A warning is logged at startup |
 | `auth.gitlab.issuer` | `str \| None` | `None` | OIDC issuer URL |
 | `auth.gitlab.client_id` | `str \| None` | `None` | OAuth application ID. SSO is enabled when `issuer` and `client_id` are set |
 | `auth.gitlab.client_secret` | `SecretStr \| None` | `None` | OAuth secret |

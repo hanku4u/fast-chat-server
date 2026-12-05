@@ -33,6 +33,49 @@ if TYPE_CHECKING:
 LOGIN_TOKEN_TTL_MS = 2 * 60 * 1000
 
 
+# Words for temporary users' names (auth.dev_login): @dev-curious-otter-4821.
+_DEV_ADJECTIVES = (
+    "brave",
+    "calm",
+    "clever",
+    "curious",
+    "eager",
+    "gentle",
+    "happy",
+    "jolly",
+    "kind",
+    "lively",
+    "lucky",
+    "merry",
+    "nimble",
+    "quick",
+    "quiet",
+    "sunny",
+    "swift",
+    "witty",
+)
+_DEV_ANIMALS = (
+    "badger",
+    "beaver",
+    "falcon",
+    "ferret",
+    "fox",
+    "heron",
+    "koala",
+    "lynx",
+    "marten",
+    "otter",
+    "owl",
+    "panda",
+    "puffin",
+    "rabbit",
+    "raven",
+    "seal",
+    "tiger",
+    "wombat",
+)
+
+
 def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -311,6 +354,29 @@ class AuthService:
             await session.flush()
             session.add(UserExternalId(provider=provider, subject=subject, user_id=user_id))
         return user_id
+
+    async def create_dev_user(self, session: AsyncSession) -> str:
+        """A new temporary user with a random, readable name (auth.dev_login only)."""
+        server_name = self.server.settings.server_name
+        for _ in range(20):
+            adjective = secrets.choice(_DEV_ADJECTIVES)
+            animal = secrets.choice(_DEV_ANIMALS)
+            localpart = f"dev-{adjective}-{animal}-{secrets.randbelow(9000) + 1000}"
+            user_id = str(UserID.parse(f"@{localpart}:{server_name}", strict=True))
+            if await session.get(User, user_id) is None:
+                session.add(
+                    User(
+                        user_id=user_id,
+                        display_name=f"{adjective.title()} {animal.title()}",
+                        is_admin=False,
+                        is_deactivated=False,
+                        user_type="dev",
+                        created_ts=now_ms(),
+                    )
+                )
+                await session.flush()
+                return user_id
+        raise MatrixError(500, ErrCode.UNKNOWN, "Couldn't pick a free user name")
 
     async def ensure_local_user(
         self,

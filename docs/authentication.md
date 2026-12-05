@@ -13,7 +13,8 @@ access tokens, refresh tokens and devices work. The code lives in:
 | `src/fast_chat_server/testing/mock_oidc.py` | A fake GitLab OIDC provider for tests and local development |
 
 There are no passwords. The only way to get an account and a token is GitLab
-SSO followed by `m.login.token`.
+SSO followed by `m.login.token`, except in local development with
+`auth.dev_login` (see "Temporary users for development" below).
 
 ## Overview of the login flow
 
@@ -183,6 +184,33 @@ immutable user ID) to a Matrix user ID.
 `ensure_local_user` creates local users without an external identity (used for
 agents). It does not change existing users.
 
+## Temporary users for development (`auth.dev_login`)
+
+For running the server and client on one machine without GitLab. Off by default;
+when on, the server logs a warning at startup and `/_fcs/v1/server` reports
+`"dev_login": true`, which makes the web client show "Continue as a temporary
+user".
+
+`POST /_matrix/client/v3/register` (`api/client/auth.py`) uses the spec's
+user-interactive auth with a single `m.login.dummy` stage:
+
+1. Without `auth`, or with another stage: `401` with `session`, `flows:
+   [{"stages": ["m.login.dummy"]}]` and `params: {}`.
+2. With `auth: {"type": "m.login.dummy"}`: `AuthService.create_dev_user` makes a
+   user `@dev-<adjective>-<animal>-<4 digits>:server_name` (display name like
+   "Curious Otter", `user_type` `dev`, not an admin) and issues tokens as
+   `/login` does (`refresh_token`, `device_id`, `initial_device_display_name`).
+   `inhibit_login: true` returns only `user_id`.
+
+A requested `username` and `password` are ignored. There is no password and no
+external identity, so after signing out (or losing the browser's storage) the
+user can't sign in again; each registration is a new user. `kind=guest` is
+refused (`M_GUEST_ACCESS_FORBIDDEN`). With `dev_login` off, `/register` returns
+`403 M_FORBIDDEN`.
+
+Never turn it on for a server other people can reach: anyone could create
+accounts and use them, with no rate limit.
+
 ## Access tokens, refresh tokens and devices
 
 ### Storage
@@ -334,6 +362,7 @@ All under `auth` (`AuthSettings`) and `auth.gitlab` (`GitLabSettings`) in
 | `auth.sso_redirect_allowlist` | `list[str]` | `[]` | Allowed `redirectUrl` values; wildcards only after the host (e.g. `https://ui.example/*`) |
 | `auth.access_token_lifetime_seconds` | `int` | `3600` | Lifetime of access tokens issued with a refresh token |
 | `auth.non_refreshable_token_lifetime_seconds` | `int \| None` | `604800` (7 days) | Lifetime of access tokens issued without a refresh token; `null`: never expire |
+| `auth.dev_login` | `bool` | `False` | **Local development only.** Anyone who can reach the server can sign in as a new temporary user with a random name, without credentials (`POST /v3/register` with `m.login.dummy`); the client shows "Continue as a temporary user". Works without GitLab configured. A warning is logged at startup |
 | `auth.gitlab.issuer` | `str \| None` | `None` | OIDC issuer URL, e.g. `https://gitlab.corp.example` |
 | `auth.gitlab.client_id` | `str \| None` | `None` | OAuth application ID |
 | `auth.gitlab.client_secret` | `SecretStr \| None` | `None` | OAuth secret (takes precedence over the file) |

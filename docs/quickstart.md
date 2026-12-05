@@ -53,6 +53,12 @@ Open http://localhost:8008 and sign in as anyone. One server only, so no
 federation; the data goes to `fcs.db` and `media_store/` in the current
 directory.
 
+**Without the mock GitLab:** add `FCS_AUTH__DEV_LOGIN=true` and leave out the
+`FCS_AUTH__GITLAB__*` lines and the `fcs mock-oidc` step. The login page then
+offers "Continue as a temporary user": each click makes a new user with a random
+name. For local development only (see `auth.dev_login` in
+[configuration.md](configuration.md)).
+
 ## 3. Add it to your own FastAPI app
 
 Install the package with the agents extra into your project. It isn't on PyPI

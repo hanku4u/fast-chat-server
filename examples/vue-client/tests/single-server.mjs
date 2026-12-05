@@ -147,6 +147,21 @@ export async function singleServer(s, { eng }) {
   await bob.getByText(/let members of Engineering join/).waitFor();
   await s.screenshot(bob, "05b-space");
 
+  // Development sign-in: a temporary user with a random name, no GitLab.
+  const ctx = await s.browser.newContext({ viewport: { width: 1400, height: 860 } });
+  const temp = await ctx.newPage();
+  await temp.goto(eng);
+  await temp.getByRole("button", { name: "Continue as a temporary user" }).click();
+  await temp.getByText("Rooms", { exact: true }).waitFor({ timeout: 20000 });
+  const tempId = await temp.locator(".me-id").innerText();
+  if (!/^@dev-[a-z]+-[a-z]+-\d{4}:eng\.localhost$/.test(tempId)) throw new Error(`unexpected temporary user ${tempId}`);
+  await temp.getByRole("button", { name: "Create a room" }).first().click();
+  await temp.getByLabel("Name").fill("Scratch");
+  await temp.getByRole("button", { name: "Create", exact: true }).click();
+  await temp.getByRole("heading", { name: "Scratch" }).waitFor();
+  await s.screenshot(temp, "05c-temporary-user");
+  await ctx.close();
+
   // The admin console.
   const admin = await s.login(eng, "admin", "Chat Admin");
   await admin.getByText("Server admin").click();

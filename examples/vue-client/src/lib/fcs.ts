@@ -64,6 +64,8 @@ export interface ServerInfo {
   federation: { mode: string };
   encryption: string;
   sso: { enabled: boolean; provider: string };
+  /** Local development: sign in as a temporary user without credentials. */
+  dev_login?: boolean;
   default_room_version: string;
 }
 

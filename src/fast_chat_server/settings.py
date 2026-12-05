@@ -79,6 +79,10 @@ class AuthSettings(BaseModel):
     # Access tokens issued without a refresh token expire after this long (then the
     # client signs in again, and GitLab groups are checked again). None: never.
     non_refreshable_token_lifetime_seconds: int | None = 7 * 24 * 3600
+    # For local development only: anyone who can reach the server may sign in as a
+    # new temporary user with a random name, with no credentials (POST /register
+    # with m.login.dummy). Never enable this on a shared or public server.
+    dev_login: bool = False
 
     @field_validator("sso_redirect_allowlist")
     @classmethod
