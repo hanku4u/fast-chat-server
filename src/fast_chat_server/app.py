@@ -42,6 +42,7 @@ from fast_chat_server.api import well_known
 from fast_chat_server.api.client import auth as client_auth
 from fast_chat_server.api.client import misc as client_misc
 from fast_chat_server.api.client import rooms as client_rooms
+from fast_chat_server.api.client import spaces as client_spaces
 from fast_chat_server.api.client import sync as client_sync
 from fast_chat_server.api.client import versions as client_versions
 from fast_chat_server.api.federation import server as federation_server
@@ -59,6 +60,7 @@ from fast_chat_server.services.events import NEW_EVENTS_KEY, EventService
 from fast_chat_server.services.media import MediaService
 from fast_chat_server.services.notifier import StreamNotifier, wake_requested
 from fast_chat_server.services.rooms import RoomService
+from fast_chat_server.services.spaces import SpaceService
 from fast_chat_server.services.sso import SsoService
 from fast_chat_server.services.state import StateStore
 from fast_chat_server.services.sync import SyncService
@@ -116,6 +118,7 @@ class MatrixServer:
         self.auth = AuthService(self)
         self.sso = SsoService(self)
         self.rooms = RoomService(self)
+        self.spaces = SpaceService(self)
         self.sync = SyncService(self)
         self.typing = TypingTracker(self)
         self.user_data = UserDataService(self)
@@ -337,6 +340,7 @@ class MatrixServer:
         client.include_router(client_versions.router)
         client.include_router(client_auth.router)
         client.include_router(client_rooms.router)
+        client.include_router(client_spaces.router)
         client.include_router(client_sync.router)
         client.include_router(client_misc.router)
         client.include_router(media_api.client_router)
