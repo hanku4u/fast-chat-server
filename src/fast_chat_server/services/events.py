@@ -260,7 +260,7 @@ class EventService:
             signed = pdu_without_id(await cosign({**signed, "event_id": event_id}, state))
             if compute_event_id(signed, version) != event_id:
                 raise MatrixError(502, ErrCode.UNKNOWN, "The remote server changed the event")
-        raw = encode_canonical_json(signed).decode("utf-8")
+        raw = encode_canonical_json(signed, strict=version.strict_canonicaljson).decode("utf-8")
         if len(raw.encode()) > MAX_EVENT_BYTES:
             raise MatrixError(413, ErrCode.TOO_LARGE, "Event is too large")
 
@@ -299,8 +299,13 @@ class EventService:
             session.add(EventEdge(event_id=event_id, prev_event_id=prev))
         for auth in signed["auth_events"]:
             session.add(EventAuth(event_id=event_id, auth_event_id=auth))
+        # Only the extremities this event references stop being tips: with more than
+        # MAX_PREV_EVENTS of them, the rest stay for a later event to merge.
         await session.execute(
-            delete(RoomForwardExtremity).where(RoomForwardExtremity.room_id == signed["room_id"])
+            delete(RoomForwardExtremity).where(
+                RoomForwardExtremity.room_id == signed["room_id"],
+                RoomForwardExtremity.event_id.in_(signed["prev_events"]),
+            )
         )
         session.add(RoomForwardExtremity(room_id=signed["room_id"], event_id=event_id))
 
@@ -401,7 +406,9 @@ class EventService:
                 origin_server_ts=int(event.get("origin_server_ts", 0)),
                 depth=int(event.get("depth", 0)),
                 stream_ordering=await allocate_stream_positions(session, MAIN_STREAM),
-                json=encode_canonical_json(pdu_without_id(event)).decode("utf-8"),
+                json=encode_canonical_json(
+                    pdu_without_id(event), strict=version.strict_canonicaljson
+                ).decode("utf-8"),
                 outlier=outlier,
                 rejected_reason=rejected_reason,
                 soft_failed=soft_failed,
@@ -531,9 +538,33 @@ class EventService:
         ).scalar_one_or_none()
         if target is None or target.room_id != redaction["room_id"] or target.redacted_by:
             return
-        sender = redaction["sender"]
-        allowed = target.sender == sender or get_user_power_level(
-            state, sender, version
-        ) >= get_named_level(state, "redact", version)
-        if allowed:
+        if redaction_allowed(redaction["sender"], target.sender, state, version):
             target.redacted_by = redaction_id
+
+
+def redaction_allowed(
+    sender: str, target_sender: str, state: StateMap, version: RoomVersion
+) -> bool:
+    """Whether a redaction by ``sender`` applies to an event by ``target_sender``.
+
+    The spec's rule for applying redactions: the redacting user has the ``redact``
+    power level, or is on the same server as the original event's sender (that
+    server is trusted with its own users' events). Clients are held to a stricter
+    rule when they send one: see ``client_may_redact``.
+    """
+    if _server_of(sender) == _server_of(target_sender):
+        return True
+    return get_user_power_level(state, sender, version) >= get_named_level(state, "redact", version)
+
+
+def client_may_redact(
+    sender: str, target_sender: str, state: StateMap, version: RoomVersion
+) -> bool:
+    """A local user may redact their own events, or others' with the redact level."""
+    if sender == target_sender:
+        return True
+    return get_user_power_level(state, sender, version) >= get_named_level(state, "redact", version)
+
+
+def _server_of(user_id: str) -> str:
+    return user_id.split(":", 1)[1] if ":" in user_id else ""

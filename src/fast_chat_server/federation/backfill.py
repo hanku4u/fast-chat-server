@@ -262,7 +262,9 @@ class BackfillHandler:
                 origin_server_ts=int(event.get("origin_server_ts", 0)),
                 depth=int(event.get("depth", 0)),
                 stream_ordering=position,
-                json=encode_canonical_json(pdu_without_id(event)).decode("utf-8"),
+                json=encode_canonical_json(
+                    pdu_without_id(event), strict=version.strict_canonicaljson
+                ).decode("utf-8"),
                 outlier=False,
                 rejected_reason=reason,
                 soft_failed=False,

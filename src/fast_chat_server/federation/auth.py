@@ -70,7 +70,7 @@ async def federation_origin(request: Request, server: Server) -> str:
         if content is not None:
             signed["content"] = content
         try:
-            await server.federation.keyring.verify_json(signed, origin)
+            await server.federation.keyring.verify_json(signed, origin, strict=False)
         except SignatureError as exc:
             last_error = str(exc)
             continue

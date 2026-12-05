@@ -16,34 +16,10 @@ need a failing test first. Each is tracked as a GitHub issue labelled `bug`
 (numbers in brackets). Fix them before the Priority 1 work, or alongside it:
 most are small.
 
-### Event graph and federation
+### Federation
 
-- **More than 10 forward extremities lose tips** *(checked)*. (#17) A local event
-  references at most 10 (`MAX_PREV_EVENTS`), but `_persist` deletes all of the
-  room's extremities (`services/events.py`).
-- **Room versions 3 to 5 over federation**: (#18, #19) PDUs are parsed with strict
-  canonical JSON, which rejects floats and large integers that those versions
-  allow, and the error escapes as something other than `PduError`. The
-  `m.room.aliases` auth rule for versions 1 to 5 is also missing.
-- **Redactions from the original event's server** (#20) are not honoured (only the
-  same sender or the redact power level).
-- **A failed `/state_ids` request or a malformed `user_id` in an EDU** (#21, #22) makes the
-  whole inbound `/send` fail with 500 (`federation/inbound.py`).
-- **Duplicate inbound transactions** (#23) are processed twice when they arrive
-  concurrently; `federation_inbound_txns` is never pruned.
-- **Outbound EDUs are dropped** (#24) when the transaction carrying them fails
-  (`federation/outbound.py`).
-- **A new destination may be sent a room's whole local history**, (#25) if its
-  sender starts before the destination row exists (`last_stream=0`).
-- **Possible skipped PDUs on Postgres**: (#26) `_pending_pdus` reads the stream
-  position in a second query when fewer than 50 events are pending; under READ
-  COMMITTED an event committed in between could be marked sent. Unconfirmed.
-- **No old signing keys**: (#27) `old_verify_keys` is always empty, so rotating the
-  key breaks verification of earlier events.
 - **Remote alias lookups** return our own server in `servers`, not the servers
   the remote directory named (#47).
-- **The outlier fallback in `inbound.py`** (#28) (state before a `prev_event`) can
-  never help: it returns `None` in the same cases as the first lookup.
 
 ### Agents
 
@@ -228,7 +204,8 @@ Room versions 1 and 2 can be created locally but not joined over federation.
 
 **Done looks like:** `_matrix-fed._tcp` SRV lookups, optional notary key
 fetching (`/_matrix/key/v2/query`) for keys of servers that are offline,
-old-key handling. Room versions 1 and 2 can probably stay unsupported.
+Room versions 1 and 2 can probably stay unsupported. (Retired keys are
+published with `old_verify_keys`; see the rotation steps in `configuration.md`.)
 
 ### Federation hardening
 

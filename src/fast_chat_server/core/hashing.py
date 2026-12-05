@@ -65,7 +65,9 @@ def sign_event(
     event: dict[str, Any], server_name: str, key: SigningKey, version: RoomVersion
 ) -> dict[str, Any]:
     """Sign an event: the signature covers the *redacted* event, then is copied over."""
-    redacted_signed = sign_json(redact_event(event, version), server_name, key)
+    redacted_signed = sign_json(
+        redact_event(event, version), server_name, key, strict=version.strict_canonicaljson
+    )
     signed = copy.deepcopy(event)
     signed["signatures"] = redacted_signed["signatures"]
     return signed

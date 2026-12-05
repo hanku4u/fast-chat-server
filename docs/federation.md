@@ -89,7 +89,7 @@ If no header verifies, the response is 401 with the last error.
 
 ## Signing keys (`keyring.py`, `api/keys.py`)
 
-Our key endpoint, `GET /_matrix/key/v2/server`, returns `MatrixServer.signed_server_keys()`: `server_name`, `valid_until_ts` (now plus `key_validity_period_ms`), the current key in `verify_keys`, an empty `old_verify_keys`, signed with that key. Key rotation is therefore not supported: an old key is not advertised once replaced.
+Our key endpoint, `GET /_matrix/key/v2/server`, returns `MatrixServer.signed_server_keys()`: `server_name`, `valid_until_ts` (now plus `key_validity_period_ms`), the current key in `verify_keys`, the retired keys from the `old_verify_keys` setting (each with its `expired_ts`), signed with the current key. Other servers accept an old key for events whose `origin_server_ts` is before its `expired_ts`; our own keyring does the same for our retired keys. See "Rotating the signing key" in `configuration.md`.
 
 `KeyRing.get_key(server_name, key_id, at_ts=None)` returns a key valid at `at_ts` (default now):
 
@@ -117,8 +117,8 @@ Our key endpoint, `GET /_matrix/key/v2/server`, returns `MatrixServer.signed_ser
 2. **Room**: if there is no `Room` row, `PduError("this server is not in the room")`.
 3. **Missing auth events**: each is fetched from `origin` with `GET /v1/event` (`fetch_event`, which re-verifies the event and its ID) and stored as an outlier with `store_outliers()`. Fetch failures are logged and skipped.
 4. **Missing prev events**: `_get_missing_events()` posts to `/v1/get_missing_events` with our forward extremities as `earliest_events`, the event as `latest_events`, `limit` 20 and `min_depth` 0. Returned events are verified and processed oldest first through `_process(..., fetch_missing=False)` (no recursion). Failures are logged.
-5. **Still missing prev events**: for each, `_state_after_remote()` asks `GET /v1/state_ids?event_id=...`, fetches the state, auth chain and the prev event itself as outliers, and computes the state after that prev event.
-6. **State before the event** (inside a write transaction, room row locked): the state after each prev event (for an outlier prev, the state before it; for a prev handled in step 5, the remote state) is combined with `StateStore.resolve`. If there is no state at all: `PduError`.
+5. **Prev events without state**: for each prev event still missing, and each one we hold only as an outlier (for example fetched as an auth event in step 3, so outside the DAG), `_state_after_remote()` asks `GET /v1/state_ids?event_id=...`, fetches the state, auth chain and the prev event itself as outliers, and computes the state after that prev event. If that request fails, the PDU fails with `PduError` (reported for that PDU in the `/send` response).
+6. **State before the event** (inside a write transaction, room row locked): the state after each prev event (for a prev handled in step 5, the remote state) is combined with `StateStore.resolve`. If there is no state at all: `PduError`.
 7. **Auth** (`_auth_reason`): every auth event must be known and not rejected, unique per `(type, state_key)` and of a type allowed by `auth_types_for_event`; the event must pass `check_auth_rules` against its own auth events and against the resolved state. If not, the event is **rejected**: stored with `rejected_reason`, then `PduError("rejected: ...")` is raised.
 8. **Soft failure**: an accepted event is checked again against the room's current state. If that fails it is stored with `soft_failed=True`.
 
@@ -130,7 +130,7 @@ Network calls (steps 3 to 5) run outside write transactions. The room lock is pe
 
 ### EDUs
 
-`handle_edu(origin, edu)` handles two types and ignores others:
+`handle_edu(origin, edu)` handles two types and ignores others. EDUs are best effort: malformed ones (a `user_id` that isn't a valid user ID, fields of the wrong type) are ignored, and `send_transaction` logs and skips any EDU that raises, so they never fail the PDUs in the same transaction.
 
 | EDU | Accepted when | Effect |
 | --- | --- | --- |
@@ -165,13 +165,13 @@ All are under `/_matrix/federation` and require `X-Matrix` auth. `_require_in_ro
 
 `send_transaction`:
 
-1. If `(origin, txn_id)` is in `federation_inbound_txns`, the stored response is returned without processing anything.
-2. `pdus` and `edus` must be lists of at most 50 and 100 (`MAX_PDUS`, `MAX_EDUS`), else 400.
+1. `pdus` and `edus` must be lists of at most 50 and 100 (`MAX_PDUS`, `MAX_EDUS`), else 400.
+2. Deliveries of one `(origin, txn_id)` are handled one at a time (`InboundHandler.transaction_lock`). If it is in `federation_inbound_txns`, the stored response is returned without processing anything.
 3. Each PDU whose `room_id` we have a `Room` row for is verified and passed to `handle_pdu`; PDUs for unknown rooms are dropped silently. `PduError` and `SignatureError` become `{"error": ...}` in the per-event results; everything else gets `{}`. `fcs_federation_pdus_received{origin,result}` counts `accepted` and `rejected`.
 4. Each EDU object goes to `handle_edu`.
-5. The response `{"pdus": {...}}` is stored with the transaction ID and returned.
+5. The response `{"pdus": {...}}` is stored with the transaction ID and returned. If another worker stored the same transaction meanwhile (the lock is per process), the insert's conflict is ignored: handling PDUs is idempotent.
 
-The response is stored only after processing finishes, so an exception part-way leaves no record and the sender's retry is processed again (already known events are skipped in step 1 of `_process`). Stored transactions are never pruned.
+The response is stored only after processing finishes, so an exception part-way leaves no record and the sender's retry is processed again (already known events are skipped in step 1 of `_process`). Stored transactions older than a day (`TXN_RETENTION_MS`) are deleted, at most once an hour per process, after a transaction is stored.
 
 ## Outgoing delivery (`outbound.py`)
 
@@ -179,7 +179,7 @@ The response is stored only after processing finishes, so an exception part-way 
 
 **Routing.** `on_event(event)` (called after each commit) ignores events from other servers and spawns `_route()`. That computes destinations from the room's current joined members (`servers_in_room`) and, for member events, adds the target's server so that kicked or banned users' servers learn about it. Each new destination gets a `federation_destinations` row with `last_stream = <event's stream position> - 1`, then its worker is woken.
 
-**Durable progress.** `federation_destinations.last_stream` is the local stream position the destination has received. The worker does not queue events; it queries `_pending_pdus(destination, last_stream)`: local, non-outlier, non-rejected events after that position, in rooms where a user of the destination is joined now or whose event is a membership of one of its users, ordered by stream position, at most 50. If fewer than 50 are found, the new position is the current main stream position; otherwise the last event's. After a restart, `start()` starts a worker for every row in the table, so missed events are sent in order.
+**Durable progress.** `federation_destinations.last_stream` is the local stream position the destination has received. The worker does not queue events; it queries `_pending_pdus(destination, last_stream)`: local, non-outlier, non-rejected events after that position, in rooms where a user of the destination is joined now or whose event is a membership of one of its users, ordered by stream position, at most 50. If fewer than 50 are found, the new position is the main stream position read *before* the query (positions become visible in order, so every event at or below it is committed and was seen; reading it afterwards could skip an event committed in between); otherwise the last event's. A worker that starts for a destination with no row yet (the first thing queued for it was an EDU) creates the row at the current position, so it is not sent the room's history. After a restart, `start()` starts a worker for every row in the table, so missed events are sent in order.
 
 **Workers.** One `asyncio` task per destination (`_worker`), woken by an `asyncio.Event`. Per loop:
 
@@ -187,12 +187,12 @@ The response is stored only after processing finishes, so an exception part-way 
 2. Collect pending PDUs and up to 100 queued EDUs.
 3. Nothing to send: advance `last_stream` if the stream moved, and sleep.
 4. `PUT /_matrix/federation/v1/send/{txn}` with `origin`, `origin_server_ts`, `pdus` and `edus`. Transaction IDs come from a counter seeded with the start time in milliseconds.
-5. On `FederationError`: `failures += 1`, delay `min(retry_initial_seconds * 2 ** (failures - 1), retry_max_seconds)`, set `retry_after_ts`, mark the destination as backing off (`fcs_federation_destination_backing_off` = 1) and loop.
+5. On `FederationError`: the EDUs go back to the front of the queue, except `m.typing` (stale by the next attempt); `failures += 1`, delay `min(retry_initial_seconds * 2 ** (failures - 1), retry_max_seconds)`, set `retry_after_ts`, mark the destination as backing off (`fcs_federation_destination_backing_off` = 1) and loop.
 6. On success: reset failures and `retry_after_ts`, advance `last_stream`, update `fcs_federation_pdus_sent` / `fcs_federation_edus_sent`, set the gauge to 0.
 
 **retry_now(destination, force=False).** Clears the in-memory backing-off flag, pokes the worker and makes sure it runs. Without `force` it does nothing unless the destination is backing off; inbound auth calls it on every authenticated request. `force=True` is used by the admin retry endpoint.
 
-**EDUs.** `send_edu(room_id, type, content)` puts the EDU in an in-memory deque (max 500 per destination) for every server joined to the room. EDUs are not persisted: they are lost on restart, and the ones taken for a transaction that fails are not re-queued. Typing (`services/ephemeral.py`, `TypingTracker`) and public `m.read` receipts (`UserDataService.set_receipt`) are sent this way.
+**EDUs.** `send_edu(room_id, type, content)` puts the EDU in an in-memory deque (max 500 per destination) for every server joined to the room. EDUs are not persisted: they are lost on restart. Receipts taken for a transaction that fails are re-queued; typing notifications are dropped. Typing (`services/ephemeral.py`, `TypingTracker`) and public `m.read` receipts (`UserDataService.set_receipt`) are sent this way.
 
 **wait_idle(timeout).** Test helper: waits until routing tasks are done and no destination has a pending wakeup or queued EDUs, ignoring destinations that are backing off. `FederationNetwork.settle()` in `testing/harness.py` uses it.
 
@@ -312,7 +312,7 @@ The admin API (`/_fcs/admin/v1`) has `GET /federation/destinations` (per destina
 
 ## Known limitations
 
-- No SRV lookups; no notary key servers; no key rotation (`old_verify_keys` is always empty).
+- No SRV lookups; no notary key servers. Key rotation is manual (`old_verify_keys` setting).
 - Only `m.typing` and `m.receipt` EDUs. No presence, to-device or device-list EDUs. Outgoing EDUs are in memory only.
 - Room versions 1 and 2 cannot be joined over federation.
 - Gaps in the middle of a timeline are not backfilled; backfilled events are checked against their auth events only.
@@ -323,6 +323,7 @@ The admin API (`/_fcs/admin/v1`) has `GET /federation/destinations` (per destina
 
 - `tests/integration/test_federation.py`: invite, join and chat with EDUs; join by remote alias and invite rejection; uninvited join refused; catch-up after a partition; identical state resolution on both sides after a conflict; bans; agents with remote users; queued events surviving a restart.
 - `tests/integration/test_federation_backfill.py`: history backfilled after a join, origin down, tampered history not shown.
+- `tests/integration/test_federation_fixes.py`: one regression test per fixed bug (#17–#28); `tests/unit/core/test_old_room_versions.py`: floats and large integers in room versions 1–5, `m.room.aliases`.
 - `tests/integration/test_admin.py`: `test_federation_destinations`, `test_retry_after_restart`.
 - `tests/integration/test_app.py`: federation version endpoint, disabled mode, settings. `tests/integration/test_observability.py`: federation spans and metrics.
 - Unit tests cover the building blocks used here (`tests/unit/core/`: signing spec vectors, auth rules, state resolution, redaction). There are no unit tests for the `federation/` package itself.

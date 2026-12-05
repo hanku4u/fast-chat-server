@@ -43,6 +43,8 @@ shares one connection between sessions, which background tasks can disturb.
 | `tests/integration/test_rooms.py` | Rooms, messages, sync, state, media and the rest of the client API. |
 | `tests/integration/test_federation.py` | Two servers: discovery, keys, joins, invites, messages, partitions and recovery. |
 | `tests/integration/test_federation_backfill.py` | History backfill after a remote join. |
+| `tests/integration/test_federation_fixes.py` | Regression tests for federation bugs #17–#28: extremities, redactions, failing `/state_ids`, bad EDUs, duplicate transactions, EDU retries, new destinations, the stream-position race, key rotation, outlier prev events. |
+| `tests/integration/test_security.py` | Regression tests for the security bugs #5–#16. |
 | `tests/integration/test_agents.py` | The Pydantic AI agent runtime with `FunctionModel`/`TestModel`. |
 | `tests/integration/test_admin.py` | The admin API. |
 | `tests/integration/test_observability.py` | Prometheus samples and a trace that crosses two servers. |

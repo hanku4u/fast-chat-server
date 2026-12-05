@@ -126,7 +126,8 @@ auth failure is a 400 `M_BAD_JSON`.
    versions 1 and 2, which use server-assigned IDs; rooms created here are
    version 10 or 11 (`CREATABLE_ROOM_VERSIONS`).
 2. Optional `cosign`.
-3. Canonical JSON; more than `MAX_EVENT_BYTES` (65536) is 413 `M_TOO_LARGE`.
+3. Canonical JSON (strict from room version 6); more than `MAX_EVENT_BYTES`
+   (65536) is 413 `M_TOO_LARGE`.
 4. `allocate_stream_positions(session, "main")`.
 5. For state events, `replaces` is the event ID currently in state for that key.
 6. `before_group = state.current_group(session, room)`; the new `Event` row
@@ -134,8 +135,10 @@ auth failure is a 400 `M_BAD_JSON`.
 7. For state events: load the group, set the new key, and store the result as
    the room's new `current_state_group` (a delta against `before_group`).
 8. Insert `event_edges` and `event_auth` rows.
-9. Forward extremities: delete all of the room's, insert this event. (Local
-   events reference every extremity up to 10, so the room collapses to one.)
+9. Forward extremities: delete the ones the event references (its
+   `prev_events`), insert this event. Local events reference up to 10
+   extremities, so with more than 10 the rest stay and the next event merges
+   them.
 10. For state events: replace the `current_state_events` row; for
     `m.room.member` also insert a `room_memberships` row.
 11. `m.room.redaction`: `_apply_redaction()`.
@@ -172,13 +175,16 @@ and rewrites only the changed and removed rows of `current_state_events`.
 `_apply_redaction()` finds the target (`content.redacts` for room versions with
 `redacts_in_content`, i.e. version 11; top-level `redacts` before that). It sets
 `target.redacted_by` if the target exists, is in the same room, is not already
-redacted, and the sender either sent the target or has at least the room's
-`redact` power level. The stored JSON is never rewritten: redaction is applied
+redacted, and `redaction_allowed()` holds: the redaction's sender is on the same
+server as the target's sender (the spec trusts a server with its own users'
+events), or has at least the room's `redact` power level. The stored JSON is never rewritten: redaction is applied
 when serialising (`core/redaction.py`, `redact_event()`).
 
-The client endpoint (`PUT /rooms/{roomId}/redact/{eventId}/{txnId}`) always
-puts `redacts` in content and, for rooms whose version is not `"11"`, also at
-the top level via `extra`.
+The client endpoint (`PUT /rooms/{roomId}/redact/{eventId}/{txnId}`) is
+stricter: `client_may_redact()` lets a user redact their own events, or others'
+with the `redact` level, and answers 403 otherwise (another user on the same
+server is not enough). It always puts `redacts` in content and, before room
+version 11, also at the top level via `extra`.
 
 ## StateStore (`services/state.py`)
 
@@ -329,8 +335,8 @@ Both users are local and joined to the room. Bob has a `/sync` long-poll open.
    `check_auth_rules()`. Then `_check_policy()`.
 5. **Persist.** `_persist()` signs and hashes, computes the event ID, checks
    size, allocates the next `main` stream position, inserts the `events` row
-   (with `state_group` = current group), edges, auth rows, sets the event as the
-   room's only forward extremity, records the transaction ID, calls
+   (with `state_group` = current group), edges, auth rows, replaces the forward
+   extremities it references with itself, records the transaction ID, calls
    `request_wake()` and appends to `NEW_EVENTS_KEY`.
 6. **Commit.** Leaving the `async with` commits. `transaction()` then calls
    `notifier.wake()` (bus publish on `wake`), passes the event to

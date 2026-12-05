@@ -273,7 +273,11 @@ class MatrixServer:
             "server_name": self.settings.server_name,
             "valid_until_ts": now_ms + self.settings.key_validity_period_ms,
             "verify_keys": {verify_key.key_id: {"key": verify_key.public_base64}},
-            "old_verify_keys": {},
+            "old_verify_keys": {
+                key_id: {"key": old.key, "expired_ts": old.expired_ts}
+                for key_id, old in self.settings.old_verify_keys.items()
+                if key_id != verify_key.key_id
+            },
         }
         return sign_json(body, self.settings.server_name, self.signing_key)
 

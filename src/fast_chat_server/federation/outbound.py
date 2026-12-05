@@ -4,7 +4,8 @@ Progress is durable: ``federation_destinations.last_stream`` records the local
 stream position each server has received. After a restart, or when a server
 comes back, its worker sends every local event it missed (in rooms the server
 takes part in), in order, in transactions of up to 50 PDUs. Typing and
-receipt EDUs are best effort and kept in memory only.
+receipt EDUs are kept in memory only: receipts are retried with the next
+transaction after a failure, typing notifications are dropped.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from sqlalchemy import or_, select
 
 from fast_chat_server.core.ids import UserID
 from fast_chat_server.federation.client import FederationError, q
-from fast_chat_server.services.events import load_event_json, pdu_without_id
+from fast_chat_server.services.events import MAIN_STREAM, load_event_json, pdu_without_id
 from fast_chat_server.services.util import now_ms
 from fast_chat_server.storage.models import (
     CurrentStateEvent,
@@ -28,6 +29,7 @@ from fast_chat_server.storage.models import (
     FederationDestination,
     RoomMembership,
 )
+from fast_chat_server.storage.streams import current_stream_position
 
 if TYPE_CHECKING:
     from fast_chat_server.app import MatrixServer
@@ -210,6 +212,11 @@ class OutboundSender:
             targeted = select(RoomMembership.event_id).where(
                 RoomMembership.user_id.endswith(suffix)
             )
+            # Read the position first. Positions become visible in order (see
+            # storage/streams.py), so every event at or below it is committed and
+            # will be in the query below; reading it afterwards could count an event
+            # committed in between as sent (Postgres READ COMMITTED).
+            position = await current_stream_position(session, MAIN_STREAM)
             rows = (
                 (
                     await session.execute(
@@ -229,10 +236,7 @@ class OutboundSender:
                 .all()
             )
             if len(rows) < MAX_PDUS:
-                from fast_chat_server.services.events import MAIN_STREAM
-                from fast_chat_server.storage.streams import current_stream_position
-
-                last = await current_stream_position(session, MAIN_STREAM)
+                last = max([position, *(r.stream_ordering for r in rows)])
             else:
                 last = rows[-1].stream_ordering
         pdus = [pdu_without_id(load_event_json(r.json, r.event_id)) for r in rows]
@@ -246,7 +250,11 @@ class OutboundSender:
             async with self.server.db.read() as session:
                 state = await session.get(FederationDestination, destination)
             if state is None:
-                await self._register(destination, 0)
+                # A destination we have sent nothing to (the first thing queued for
+                # it was an EDU): start from now, not from the beginning of history.
+                async with self.server.db.read() as session:
+                    position = await current_stream_position(session, MAIN_STREAM)
+                await self._register(destination, position)
                 continue
             delay = (state.retry_after_ts - now_ms()) / 1000
             poke = self._pokes.setdefault(destination, asyncio.Event())
@@ -276,6 +284,11 @@ class OutboundSender:
                     },
                 )
             except FederationError as exc:
+                # Put the EDUs back for the next attempt, except typing notifications,
+                # which will be stale by then.
+                self._edus[destination].extendleft(
+                    reversed([e for e in edus if e.get("edu_type") != "m.typing"])
+                )
                 failures = state.failures + 1
                 backoff = min(
                     settings.retry_initial_seconds * 2 ** (failures - 1), settings.retry_max_seconds

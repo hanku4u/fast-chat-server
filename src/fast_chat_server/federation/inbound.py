@@ -18,17 +18,18 @@ runs inside one, with the room row locked.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
 from fast_chat_server.core.auth_rules import AuthError, auth_types_for_event, check_auth_rules
-from fast_chat_server.core.canonical_json import encode_canonical_json
+from fast_chat_server.core.canonical_json import CanonicalJSONError, encode_canonical_json
 from fast_chat_server.core.hashing import compute_event_id
-from fast_chat_server.core.ids import UserID
+from fast_chat_server.core.ids import InvalidIdError, UserID
 from fast_chat_server.core.room_versions import RoomVersion, get_room_version
 from fast_chat_server.core.signing import SignatureError
 from fast_chat_server.core.state_res import StateIds
@@ -72,13 +73,27 @@ def parse_pdu(pdu: Any, version: RoomVersion) -> dict[str, Any]:
         raise PduError("prev_events/auth_events must be event IDs")
     if not isinstance(pdu["content"], dict):
         raise PduError("content must be an object")
-    if (
-        len(encode_canonical_json({k: v for k, v in pdu.items() if k != "event_id"}))
-        > MAX_EVENT_BYTES
-    ):
-        raise PduError("event is too large")
+    for key in ("room_id", "sender", "type"):
+        if not isinstance(pdu[key], str):
+            raise PduError(f"{key} must be a string")
+    for key in ("depth", "origin_server_ts"):
+        if not isinstance(pdu[key], int) or isinstance(pdu[key], bool):
+            raise PduError(f"{key} must be an integer")
+    try:
+        UserID.parse(pdu["sender"])
+    except InvalidIdError as exc:
+        raise PduError(f"invalid sender: {exc}") from None
     event = {k: v for k, v in pdu.items() if k != "event_id"}
-    event["event_id"] = compute_event_id(event, version)
+    try:
+        # Room versions 1-5 allow floats and integers outside the canonical range.
+        size = len(encode_canonical_json(event, strict=version.strict_canonicaljson))
+        if size > MAX_EVENT_BYTES:
+            raise PduError("event is too large")
+        event["event_id"] = compute_event_id(event, version)
+    except CanonicalJSONError as exc:
+        raise PduError(
+            f"not valid canonical JSON for room version {version.identifier}: {exc}"
+        ) from None
     return event
 
 
@@ -90,6 +105,24 @@ class InboundHandler:
     def __init__(self, server: MatrixServer) -> None:
         self.server = server
         self._room_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._txn_locks: dict[tuple[str, str], tuple[asyncio.Lock, int]] = {}
+        self.last_txn_prune_ms = 0
+
+    @contextlib.asynccontextmanager
+    async def transaction_lock(self, origin: str, txn_id: str) -> AsyncIterator[None]:
+        """Serialise deliveries of one transaction (a retry racing the original)."""
+        key = (origin, txn_id)
+        lock, users = self._txn_locks.get(key) or (asyncio.Lock(), 0)
+        self._txn_locks[key] = (lock, users + 1)
+        try:
+            async with lock:
+                yield
+        finally:
+            lock, users = self._txn_locks[key]
+            if users <= 1:
+                del self._txn_locks[key]
+            else:
+                self._txn_locks[key] = (lock, users - 1)
 
     @property
     def _client(self) -> Any:
@@ -107,6 +140,17 @@ class InboundHandler:
             return set()
         async with self.server.db.read() as session:
             rows = await session.execute(select(Event.event_id).where(Event.event_id.in_(ids)))
+            return set(rows.scalars())
+
+    async def _outliers(self, event_ids: Iterable[str]) -> set[str]:
+        """Those of ``event_ids`` stored without a place in the DAG (no state there)."""
+        ids = list(set(event_ids))
+        if not ids:
+            return set()
+        async with self.server.db.read() as session:
+            rows = await session.execute(
+                select(Event.event_id).where(Event.event_id.in_(ids), Event.outlier.is_(True))
+            )
             return set(rows.scalars())
 
     async def _load(self, event_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
@@ -226,12 +270,19 @@ class InboundHandler:
         if missing_prev and fetch_missing:
             await self._get_missing_events(origin, room, event, version)
             missing_prev = set(prevs) - await self._known(prevs)
+        # Prev events we have no state for: unknown ones, and outliers (stored from
+        # an auth chain, so outside the DAG). Ask the origin for the state there.
+        stateless = missing_prev | await self._outliers(set(prevs) - missing_prev)
         extra_state: dict[str, StateIds] = {}
-        if missing_prev:
-            for prev_id in missing_prev:
+        for prev_id in sorted(stateless):
+            try:
                 extra_state[prev_id] = await self._state_after_remote(
                     origin, room, prev_id, version
                 )
+            except FederationError as exc:
+                raise PduError(
+                    f"could not get the state at {prev_id} from {origin}: {exc}"
+                ) from None
 
         async with self.server.transaction() as session:
             db_room = await self.server.events.get_room(session, room_id, lock=True)
@@ -241,8 +292,6 @@ class InboundHandler:
                     sets.append(extra_state[prev_id])
                     continue
                 after = await self.server.state.after(session, prev_id)
-                if after is None:  # an outlier: fall back to the state it implies
-                    after = await self.server.state.before(session, prev_id)
                 if after is not None:
                     sets.append(after)
             if not sets:
@@ -367,6 +416,7 @@ class InboundHandler:
     # --- EDUs ------------------------------------------------------------------------------
 
     async def handle_edu(self, origin: str, edu: dict[str, Any]) -> None:
+        """Apply one EDU. EDUs are best effort: malformed ones are ignored."""
         edu_type = edu.get("edu_type")
         content = edu.get("content")
         if not isinstance(content, dict):
@@ -375,7 +425,7 @@ class InboundHandler:
             room_id, user_id = content.get("room_id"), content.get("user_id")
             if not isinstance(room_id, str) or not isinstance(user_id, str):
                 return
-            if UserID.parse(user_id).server_name != origin:
+            if not _from_server(user_id, origin):
                 return
             async with self.server.db.read() as session:
                 membership = await self.server.events.membership(session, room_id, user_id)
@@ -392,22 +442,36 @@ class InboundHandler:
                     if receipt_type != "m.read" or not isinstance(by_user, dict):
                         continue
                     for user_id, data in by_user.items():
-                        if UserID.parse(user_id).server_name != origin or not isinstance(
-                            data, dict
-                        ):
+                        if not _from_server(user_id, origin) or not isinstance(data, dict):
                             continue
                         async with self.server.db.read() as session:
                             membership = await self.server.events.membership(
                                 session, room_id, user_id
                             )
-                        event_ids = data.get("event_ids") or []
-                        if membership == "join" and event_ids:
-                            thread = (data.get("data") or {}).get("thread_id") or ""
-                            await self.server.user_data.set_receipt(
-                                room_id,
-                                user_id,
-                                receipt_type,
-                                str(event_ids[-1]),
-                                str(thread),
-                                remote=True,
-                            )
+                        event_ids = data.get("event_ids")
+                        if membership != "join" or not isinstance(event_ids, list) or not event_ids:
+                            continue
+                        receipt_data = data.get("data")
+                        thread = (
+                            receipt_data.get("thread_id")
+                            if isinstance(receipt_data, dict)
+                            else None
+                        )
+                        await self.server.user_data.set_receipt(
+                            room_id,
+                            user_id,
+                            receipt_type,
+                            str(event_ids[-1]),
+                            str(thread or ""),
+                            remote=True,
+                        )
+
+
+def _from_server(user_id: Any, origin: str) -> bool:
+    """Whether ``user_id`` is a valid user ID on ``origin``."""
+    if not isinstance(user_id, str):
+        return False
+    try:
+        return UserID.parse(user_id).server_name == origin
+    except InvalidIdError:
+        return False

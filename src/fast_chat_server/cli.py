@@ -26,6 +26,18 @@ def _cmd_gen_key(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_retire_key(args: argparse.Namespace) -> int:
+    """Print the ``old_verify_keys`` entry for a key that is being replaced."""
+    import json
+    import time
+
+    key = SigningKey.from_line(Path(args.key_file).read_text())
+    expired_ts = args.expired_ts if args.expired_ts is not None else int(time.time() * 1000)
+    entry = {key.key_id: {"key": key.verify_key.public_base64, "expired_ts": expired_ts}}
+    print(json.dumps(entry))
+    return 0
+
+
 def _cmd_migrate(_args: argparse.Namespace) -> int:
     from fast_chat_server.settings import Settings
     from fast_chat_server.storage import Database
@@ -97,6 +109,16 @@ def main(argv: list[str] | None = None) -> int:
     gen = sub.add_parser("gen-key", help="generate an ed25519 signing key")
     gen.add_argument("-o", "--output", help="write to this file (mode 0600) instead of stdout")
     gen.set_defaults(func=_cmd_gen_key)
+
+    retire = sub.add_parser(
+        "retire-key",
+        help="print the old_verify_keys entry (FCS_OLD_VERIFY_KEYS) for a key being replaced",
+    )
+    retire.add_argument("key_file", help="the signing key file being retired")
+    retire.add_argument(
+        "--expired-ts", type=int, help="when it stopped being used, in ms (default: now)"
+    )
+    retire.set_defaults(func=_cmd_retire_key)
 
     mig = sub.add_parser("migrate", help="apply database migrations")
     mig.set_defaults(func=_cmd_migrate)

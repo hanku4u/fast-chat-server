@@ -23,3 +23,22 @@ def test_migrate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("FCS_DATABASE_URL", f"sqlite+aiosqlite:///{tmp_path / 'db.sqlite'}")
     assert main(["migrate"]) == 0
     assert (tmp_path / "db.sqlite").exists()
+
+
+def test_retire_key(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """#27: the printed entry is a valid old_verify_keys setting for the key."""
+    import json
+
+    from fast_chat_server.settings import Settings
+
+    path = tmp_path / "old.key"
+    assert main(["gen-key", "-o", str(path)]) == 0
+    capsys.readouterr()
+    key = SigningKey.from_line(path.read_text())
+    assert main(["retire-key", str(path), "--expired-ts", "123"]) == 0
+    entry = json.loads(capsys.readouterr().out)
+    assert entry == {key.key_id: {"key": key.verify_key.public_base64, "expired_ts": 123}}
+    settings = Settings(server_name="x.example", old_verify_keys=entry)
+    assert settings.old_verify_keys[key.key_id].expired_ts == 123
+    with pytest.raises(ValueError, match="old_verify_keys"):
+        Settings(server_name="x.example", old_verify_keys={"rsa:x": {"key": "a", "expired_ts": 1}})

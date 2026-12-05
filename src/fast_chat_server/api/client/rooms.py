@@ -9,8 +9,9 @@ from fastapi import APIRouter, Query
 from sqlalchemy import func, select
 
 from fast_chat_server.api.deps import Auth, Body, Server, require_self
+from fast_chat_server.core.room_versions import get_room_version
 from fast_chat_server.errors import ErrCode, MatrixError
-from fast_chat_server.services.events import TxnKey, visible_event
+from fast_chat_server.services.events import TxnKey, client_may_redact, visible_event
 from fast_chat_server.services.serialize import EventSerializer
 from fast_chat_server.storage.models import CurrentStateEvent, Event, Room
 
@@ -141,7 +142,15 @@ async def redact(
         if existing is not None:
             return {"event_id": existing}
         room = await server.events.get_room(session, room_id)
-        extra = None if room.room_version == "11" else {"redacts": event_id}
+        version = get_room_version(room.room_version)
+        target = await session.get(Event, event_id)
+        if target is not None and target.room_id == room_id:
+            state = await server.events.current_state(session, room_id)
+            if not client_may_redact(requester.user_id, target.sender, state, version):
+                raise MatrixError(
+                    403, ErrCode.FORBIDDEN, "You don't have permission to redact this event"
+                )
+        extra = None if version.redacts_in_content else {"redacts": event_id}
         event = await server.events.create_event(
             session,
             room_id=room_id,

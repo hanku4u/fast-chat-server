@@ -1,6 +1,7 @@
 """Event authorization rules (spec: Room Versions → "Authorization rules").
 
-Implemented for room versions 3-11, including restricted and knock joins.
+Implemented for room versions 3-11, including restricted and knock joins and the
+``m.room.aliases`` rule of versions 1-5.
 Third-party invites are rejected (not supported in v1). Signature checks for
 ``join_authorised_via_users_server`` happen at the federation layer, not here.
 
@@ -149,6 +150,15 @@ def check_auth_rules(event: Mapping[str, Any], auth_state: StateMap, version: Ro
         sender
     ) != _server_of(str(create["sender"])):
         raise AuthError("room is not federated")
+
+    # Room versions 1-5: m.room.aliases is the sending server's own list.
+    if event_type == "m.room.aliases" and version.special_case_aliases:
+        state_key = event.get("state_key")
+        if not isinstance(state_key, str):
+            raise AuthError("m.room.aliases needs a state_key")
+        if state_key != _server_of(sender):
+            raise AuthError("m.room.aliases state_key must be the sender's server")
+        return
 
     # 3. m.room.member
     if event_type == "m.room.member":

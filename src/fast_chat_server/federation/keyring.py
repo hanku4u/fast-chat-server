@@ -50,6 +50,9 @@ class KeyRing:
             own = self.server.signing_key.verify_key
             if own.key_id == key_id:
                 return own
+            old = self.server.settings.old_verify_keys.get(key_id)
+            if old is not None and old.expired_ts >= at:
+                return VerifyKey.from_base64(key_id, old.key)
             raise KeyNotFoundError(f"unknown local key {key_id}")
         cached = self._memory.get((server_name, key_id))
         if cached is not None and cached[1] >= at:
@@ -146,7 +149,12 @@ class KeyRing:
             logger.exception("could not store keys of %s", server_name)
 
     async def verify_json(
-        self, obj: dict[str, Any], server_name: str, *, at_ts: int | None = None
+        self,
+        obj: dict[str, Any],
+        server_name: str,
+        *,
+        at_ts: int | None = None,
+        strict: bool = True,
     ) -> None:
         """Require at least one valid signature from ``server_name`` on ``obj``."""
         key_ids = [
@@ -160,7 +168,7 @@ class KeyRing:
         for key_id in key_ids:
             try:
                 key = await self.get_key(server_name, key_id, at_ts=at_ts)
-                verify_signed_json(obj, server_name, key)
+                verify_signed_json(obj, server_name, key, strict=strict)
                 return
             except SignatureError as exc:
                 errors.append(str(exc))
@@ -186,7 +194,9 @@ class KeyRing:
             servers.add(UserID.parse(via).server_name)
         ts = int(event.get("origin_server_ts", 0))
         for server_name in servers:
-            await self.verify_json(redacted, server_name, at_ts=min(ts, _now()))
+            await self.verify_json(
+                redacted, server_name, at_ts=min(ts, _now()), strict=version.strict_canonicaljson
+            )
         try:
             check_content_hash(pdu, version)
         except HashMismatchError:
