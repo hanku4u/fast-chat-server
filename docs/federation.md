@@ -28,7 +28,7 @@ Room event logic shared with the client API (persisting, state, auth rules, stat
 
 - `FederationService.enabled` is `settings.federation.mode != "disabled"`.
 - `MatrixServer.startup()` calls `federation.start()`, which starts the outbound sender only when enabled. `shutdown()` calls `federation.stop()`, which cancels the sender's workers and routing tasks.
-- Both run inside `MatrixServer.lifespan()`, which `mount_into()` merges into the host app's lifespan.
+- Both run inside `MatrixServer.lifespan()`, which `install()` merges into the host app's lifespan.
 - `MatrixServer.transaction()` calls `federation.outbound.on_event(event)` for every event persisted in the transaction, after commit, when federation is enabled.
 
 `MatrixServer._mounts()` adds two sub-apps when the mode is not `disabled`: `/_matrix/key` (`api/keys.py`) and `/_matrix/federation` (version and server routers). Both are mounted at the host root, not under `client_prefix`, as is `/.well-known/matrix`. With `mode="disabled"` the federation paths return 404 (`tests/integration/test_app.py::test_federation_disabled_hides_federation_paths`).
