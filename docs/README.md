@@ -12,6 +12,7 @@ please fix the page.
 | [quickstart.md](quickstart.md) | Running the demo, and mounting the server with an agent in your own FastAPI app |
 | [architecture.md](architecture.md) | Layers, `MatrixServer`, mounting with `install()`, lifespan, the write path and fan-out, workers |
 | [configuration.md](configuration.md) | Every setting (`FCS_` environment variables), the `fcs` CLI, Docker and Compose |
+| [releasing.md](releasing.md) | Packaging, publishing to PyPI with GitHub Actions, and making a release |
 | [ROADMAP.md](ROADMAP.md) | What is missing or partial, and what to build next |
 | [PLAN.md](PLAN.md) | The original design plan and decisions log (historical) |
 | [frontend-guide.md](frontend-guide.md) | For frontend teams: matrix-js-sdk with this server |

@@ -1,0 +1,93 @@
+# Releasing to PyPI
+
+The package is published as [`fast-chat-server`](https://pypi.org/project/fast-chat-server/)
+by `.github/workflows/release.yml`, using PyPI
+[trusted publishing](https://docs.pypi.org/trusted-publishers/): GitHub Actions
+proves to PyPI which repository and workflow it is, so there is no API token to
+store or leak.
+
+## What gets published
+
+| File | Contents |
+|---|---|
+| Wheel (`fast_chat_server-X.Y.Z-py3-none-any.whl`) | The `fast_chat_server` package: code, Alembic migrations, `py.typed`, and the `fcs` command |
+| Source distribution (`fast_chat_server-X.Y.Z.tar.gz`) | `src/`, `tests/`, `docs/`, `README.md`, `LICENSE` and `pyproject.toml` |
+
+The example Vue client and the demo are not in the package. The README shown on
+PyPI has its relative links (`docs/quickstart.md`) rewritten to the same files in
+the release's Git tag, by `hatch-fancy-pypi-readme`.
+
+The version is kept in one place, `__version__` in
+`src/fast_chat_server/__init__.py`; `pyproject.toml` reads it from there.
+
+## One-time setup
+
+Do this once, before the first release. It's done on the websites; nothing
+needs a secret in the repository.
+
+1. **PyPI:** sign in at https://pypi.org, go to *Your account > Publishing* and
+   add a pending publisher (the project is created on the first upload):
+
+   | Field | Value |
+   |---|---|
+   | PyPI Project Name | `fast-chat-server` |
+   | Owner | `hanku4u` |
+   | Repository name | `fast-chat-server` |
+   | Workflow name | `release.yml` |
+   | Environment name | `pypi` |
+
+   A pending publisher doesn't reserve the name: if someone else registers
+   `fast-chat-server` before the first release, it's lost.
+
+2. **TestPyPI** (optional, for trial runs): the same at https://test.pypi.org
+   (a separate account), with environment name `testpypi`.
+
+3. **GitHub** (recommended): *Settings > Environments*, create `pypi` and add
+   yourself as a required reviewer, so every release waits for a click. The
+   workflow creates the environments itself if they don't exist, but then
+   nothing asks before publishing.
+
+## Making a release
+
+1. Set the version in `src/fast_chat_server/__init__.py` (for example
+   `0.2.0`, or `0.2.0rc1` for a pre-release) and merge it to the default branch.
+2. Tag that commit and push the tag:
+
+   ```bash
+   git tag v0.2.0
+   git push origin v0.2.0
+   ```
+
+3. The workflow then:
+   - runs the whole CI suite (`ci.yml`);
+   - checks that the tag matches `__version__`, and stops if it doesn't;
+   - builds the wheel and sdist and runs `twine check --strict` on them;
+   - installs the wheel in a clean Python 3.11 environment and starts a server
+     with `fcs run`;
+   - publishes to PyPI (after approval, if the `pypi` environment asks for it);
+   - creates a GitHub release with the two files and generated notes (marked as
+     a pre-release for `a`, `b` and `rc` versions).
+
+PyPI never accepts the same version twice, even after you delete a release. If
+something is wrong with a published version, release the next one.
+
+## Trial runs on TestPyPI
+
+*Actions > Release > Run workflow* runs the same checks and uploads to TestPyPI
+as `X.Y.Z.devN`, where N is the run number, so every run gets a new version.
+Try it with:
+
+```bash
+pip install --index-url https://test.pypi.org/simple/ \
+  --extra-index-url https://pypi.org/simple/ 'fast-chat-server[server]==0.1.0.dev7'
+```
+
+The dependencies come from the real PyPI (`--extra-index-url`). On TestPyPI the
+README's links point at a tag that doesn't exist.
+
+## Building locally
+
+```bash
+uv build                       # dist/*.whl and dist/*.tar.gz
+uvx twine check --strict dist/*
+```

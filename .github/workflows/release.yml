@@ -1,0 +1,135 @@
+# Builds the package and publishes it with PyPI trusted publishing (no API tokens).
+#
+# - Push a tag vX.Y.Z (matching fast_chat_server.__version__): the full CI runs,
+#   then the package goes to PyPI and a GitHub release is made with the files.
+# - Run it by hand (Actions > Release > Run workflow): the package goes to TestPyPI
+#   as X.Y.Z.devN (N = the run number), to try the release out first.
+#
+# One-time setup is in docs/releasing.md.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: build and check
+    needs: ci
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Work out the version
+        id: version
+        run: |
+          version=$(grep -Po '^__version__ = "\K[^"]+' src/fast_chat_server/__init__.py)
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+              echo "::error::Tag $GITHUB_REF_NAME doesn't match __version__ $version. Bump the version, then tag v$version."
+              exit 1
+            fi
+          else
+            # TestPyPI never accepts the same version twice: give each run its own.
+            version="${version%%.dev*}.dev${GITHUB_RUN_NUMBER}"
+            sed -i "s/^__version__ = .*/__version__ = \"$version\"/" src/fast_chat_server/__init__.py
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Building $version"
+
+      - run: uv build
+      - name: Check the metadata PyPI will show
+        run: uvx twine check --strict dist/*
+
+      - name: Install the wheel in a clean environment and start a server
+        run: |
+          uv venv --python 3.11 /tmp/smoke
+          VIRTUAL_ENV=/tmp/smoke uv pip install "$(ls dist/*.whl)[server]"
+          cd /tmp
+          /tmp/smoke/bin/fcs --help
+          /tmp/smoke/bin/python -c "import fast_chat_server as f; assert f.__version__ == '${{ steps.version.outputs.version }}', f.__version__"
+          FCS_SERVER_NAME=localhost FCS_DATABASE_URL=sqlite+aiosqlite:////tmp/smoke.db \
+            /tmp/smoke/bin/fcs run --port 8008 &
+          for i in $(seq 30); do
+            curl -sf http://127.0.0.1:8008/_matrix/client/versions && break
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8008/_fcs/v1/server
+          kill %1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  testpypi:
+    name: publish to TestPyPI
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/fast-chat-server/${{ needs.build.outputs.version }}/
+    permissions:
+      id-token: write # trusted publishing
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  pypi:
+    name: publish to PyPI
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/fast-chat-server/${{ needs.build.outputs.version }}/
+    permissions:
+      id-token: write # trusted publishing
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  github-release:
+    name: GitHub release
+    needs: [build, pypi]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - name: Create the release with the built files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          prerelease=""
+          if echo "$VERSION" | grep -Eq '(a|b|rc)[0-9]+$'; then prerelease="--prerelease"; fi
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+            --title "$GITHUB_REF_NAME" --generate-notes --verify-tag $prerelease
