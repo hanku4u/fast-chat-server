@@ -48,7 +48,7 @@ environment only.
 | `default_room_version` | `str` | `"11"` | Room version for new rooms. Must be in `CREATABLE_ROOM_VERSIONS` (`"10"`, `"11"`) |
 | `encryption` | `"disabled" \| "allowed"` | `"disabled"` | With `disabled`, sending an `m.room.encryption` event is refused (`403`) |
 | `spec_versions` | `list[str]` | `v1.1` ... `v1.12` | Versions advertised on `/_matrix/client/versions` |
-| `enable_docs` | `bool` | `False` | Serve OpenAPI docs: `/docs` and `/openapi.json` under each mounted sub-app (for example `{prefix}/_matrix/client/docs`) |
+| `enable_docs` | `bool` | `False` | Serve OpenAPI docs: `/docs` and `/openapi.json` under each mounted sub-app (for example `{prefix}/_matrix/client/docs`). Use **Authorize** in Swagger UI with an access token to try endpoints that need sign-in |
 
 ### Validators
 

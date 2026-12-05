@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Annotated, Any
 
-from fastapi import Depends, Request
+from fastapi import Depends, Request, Security
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from fast_chat_server.errors import ErrCode, MatrixError
 from fast_chat_server.services.auth import Requester
@@ -30,7 +31,24 @@ def extract_token(request: Request) -> str | None:
     return request.query_params.get("access_token")
 
 
-async def require_auth(request: Request) -> Requester:
+# Declares the access token in the OpenAPI docs, so Swagger UI shows an Authorize
+# button and sends the token. It never rejects a request itself (auto_error=False):
+# require_auth reads the token, from the header or the deprecated query parameter,
+# and raises Matrix's own errors.
+_access_token = HTTPBearer(
+    auto_error=False,
+    scheme_name="accessToken",
+    description=(
+        "A Matrix access token, from /login or the SSO flow. In the web client it is in "
+        "the browser's local storage under the fcs.session: key."
+    ),
+)
+
+
+async def require_auth(
+    request: Request,
+    _: Annotated[HTTPAuthorizationCredentials | None, Security(_access_token)] = None,
+) -> Requester:
     token = extract_token(request)
     if not token:
         raise MatrixError(401, ErrCode.MISSING_TOKEN, "Missing access token")
