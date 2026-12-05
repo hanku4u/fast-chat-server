@@ -11,7 +11,10 @@ and frontend teams build their own clients with `matrix-js-sdk`.
 - **LLM agents** defined in Python on top of Pydantic AI. They appear in rooms as
   ordinary users.
 
-See [`docs/PLAN.md`](docs/PLAN.md) for the design, decisions and roadmap.
+Developer documentation, one page per part of the code, is in
+[`docs/`](docs/README.md). What is missing and planned next is in
+[`docs/ROADMAP.md`](docs/ROADMAP.md); the original design and decisions log is
+[`docs/PLAN.md`](docs/PLAN.md).
 
 > **Status: prototype.** Servers work end to end with `matrix-js-sdk`: SSO login,
 > rooms, messages, sync, media and agents. Department servers federate with each
@@ -45,7 +48,7 @@ matrix.install(app, client_prefix="/chat")
 |---|---|
 | `/.well-known/matrix/*` | discovery for clients and servers |
 | `/chat/_matrix/client/*` | Client-Server API (the prefix is up to you) |
-| `/chat/_matrix/media/*` | media upload and download |
+| `/chat/_matrix/media/*` | legacy media paths: upload and config (download only with `media.allow_unauthenticated_download`); authenticated downloads use `/chat/_matrix/client/v1/media/*` |
 | `/chat/_fcs/v1/*` | extensions: SSO callback, server info, agent catalogue |
 | `/_matrix/key/*` | this server's signing keys |
 | `/_matrix/federation/*` | Server-Server API |
@@ -205,10 +208,13 @@ room or user ID. Main series:
 
 | Metric | Labels |
 |---|---|
-| `fcs_http_requests_total`, `fcs_http_request_duration_seconds` | `api` (client, federation, media, admin...), `method`, `route`, `status` |
+| `fcs_info` | `server_name`, `version` (always 1) |
+| `fcs_http_requests_total` | `api` (client, federation, media, admin...), `method`, `route`, `status` |
+| `fcs_http_request_duration_seconds` | `api`, `method`, `route` |
 | `fcs_http_requests_in_flight` | `api` (open `/sync` long-polls included) |
 | `fcs_events_persisted_total` | `source` (local, federation, backfill), `type` |
-| `fcs_federation_outgoing_requests_total`, `..._duration_seconds` | `destination`, `endpoint`, `result` |
+| `fcs_federation_outgoing_requests_total` | `destination`, `endpoint`, `result` |
+| `fcs_federation_outgoing_request_duration_seconds` | `destination`, `endpoint` |
 | `fcs_federation_pdus_received_total` | `origin`, `result` (accepted, rejected) |
 | `fcs_federation_pdus_sent_total`, `fcs_federation_edus_sent_total` | `destination` |
 | `fcs_federation_destination_backing_off` | `destination` (1 while deliveries fail) |
@@ -216,6 +222,9 @@ room or user ID. Main series:
 
 With several worker processes, set `PROMETHEUS_MULTIPROC_DIR` to a shared,
 empty directory: every worker then serves the totals of all of them.
+
+See [`docs/observability.md`](docs/observability.md) for every series, scrape
+config and alert examples.
 
 **OpenTelemetry**: with `tracing.exporter=global` (the default) spans go to the
 tracer provider the host app set up, so they join the host's own traces. Use
@@ -257,6 +266,8 @@ Admin status itself is managed in GitLab, not through this API. A shutdown
 only affects this server's users: members on other servers stay in the room.
 
 ## Known limitations of the prototype
+
+The [roadmap](docs/ROADMAP.md) has the full list, with priorities.
 
 - Federation: history from before you joined a room on another server is
   fetched when you paginate back in `/messages`. Gaps in the middle of a

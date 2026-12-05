@@ -1,0 +1,176 @@
+# Testing
+
+The suite has three layers. Most tests are integration tests that drive real
+`MatrixServer` instances through HTTP in-process, including the full GitLab SSO
+login against a mock OIDC provider. No network, Docker or real GitLab is needed
+for the default run.
+
+## Running the tests
+
+```bash
+uv sync --all-extras        # extras matter: without them agent, metrics and
+                            # tracing tests are skipped, not failed
+uv run pytest -q            # SQLite + in-memory bus
+uv run ruff check src tests && uv run ruff format --check src tests && uv run mypy
+```
+
+Always sync with `--all-extras`. A plain `uv sync` removes the optional
+dependencies, and the tests that need them skip quietly (`pytest.importorskip`),
+which can hide a failure.
+
+### Postgres and Redis or Dragonfly
+
+Backends are chosen with environment variables (`tests/conftest.py`):
+
+| Variable | Effect |
+|---|---|
+| `FCS_TEST_DATABASE_URL` | A Postgres URL, e.g. `postgresql+asyncpg://postgres:postgres@localhost:5432/fcs_test`. Tests using the `database_url`/`db`/`hs` fixtures run twice, on SQLite and on Postgres. The `public` schema is dropped and recreated before each test, so use a throwaway database. In the two-server `servers` fixture, `sales` uses Postgres and `eng` SQLite. |
+| `FCS_TEST_REDIS_URL` | A Redis or Dragonfly URL. The bus tests run against it and the `hs` fixture uses it as `redis_url`. The selected DB index is flushed before each test. Without it, Redis tests are skipped. |
+
+SQLite tests use a temporary file per test, not `:memory:`: in-memory SQLite
+shares one connection between sessions, which background tasks can disturb.
+
+## Layout
+
+| Directory | What it covers |
+|---|---|
+| `tests/unit/core/` | Pure protocol code: auth rules, redaction, state resolution, canonical JSON and signing against spec vectors and against matrix.org's `signedjson` and `canonicaljson` (differential tests; dev dependencies only). |
+| `tests/unit/storage/` | `Database`, models and stream allocation on SQLite and Postgres. |
+| `tests/unit/test_bus.py` | Memory and Redis bus implementations. |
+| `tests/unit/test_cli.py` | The `fcs` command. |
+| `tests/integration/test_app.py` | Mounting, prefixes, well-known, versions, lifespan. |
+| `tests/integration/test_login.py` | SSO flow, group checks, tokens, refresh, logout. |
+| `tests/integration/test_rooms.py` | Rooms, messages, sync, state, media and the rest of the client API. |
+| `tests/integration/test_federation.py` | Two servers: discovery, keys, joins, invites, messages, partitions and recovery. |
+| `tests/integration/test_federation_backfill.py` | History backfill after a remote join. |
+| `tests/integration/test_agents.py` | The Pydantic AI agent runtime with `FunctionModel`/`TestModel`. |
+| `tests/integration/test_admin.py` | The admin API. |
+| `tests/integration/test_observability.py` | Prometheus samples and a trace that crosses two servers. |
+| `tests/e2e/` | `matrix-js-sdk` (Node) against real `fcs run` processes. |
+
+## The test harness (`fast_chat_server.testing`)
+
+The harness ships in the package so host applications can test their own
+integration with it.
+
+### `TestHomeserver`
+
+```python
+from fast_chat_server.testing.harness import TestHomeserver
+
+async with TestHomeserver() as hs:
+    alice = await hs.login("alice")
+    room = await alice.create_room(name="Test")
+    await alice.send(room, "hello")
+    events = await alice.messages(room)
+```
+
+It builds `Settings` with test defaults, merges your keyword overrides into them
+(nested dictionaries are merged, so `auth={"gitlab": {"allowed_groups": [...]}}`
+keeps the other GitLab settings), installs the server into a fresh FastAPI app
+under the prefix `/chat`, and runs the lifespan with `asgi_lifespan`.
+
+Defaults: server name `eng.corp.example`, a temporary SQLite file, a generated
+signing key, GitLab issuer `https://gitlab.test` with `allowed_groups=["eng"]`
+and `admin_groups=["eng/chat-admins"]`, a temporary media directory.
+
+Useful members:
+
+| Member | Purpose |
+|---|---|
+| `login(username, refresh=False)` | Runs the browser SSO redirect, the mock GitLab authorize step, the callback, then `m.login.token`. Returns a `MatrixTestClient`. |
+| `anonymous()` | A client without a token. |
+| `server` | The `MatrixServer`, for reaching into services in assertions. |
+| `agents_idle(timeout)` | Waits until the agent runtime has finished all work. |
+| `agents=[...]` (constructor) | Registers `MatrixAgent`s before startup. |
+
+### `MatrixTestClient`
+
+A thin wrapper over an `httpx.AsyncClient`. Paths that don't start with `/_` or
+`/chat` are prefixed with `/chat/_matrix/client`, so `alice.get("/v3/account/whoami")`
+works. Non-2xx responses raise `MatrixTestError` with `status`, `body` and
+`errcode`. Helpers: `get`, `post`, `put`, `request`, `send`, `messages`,
+`create_room`, `sync`.
+
+### Mock GitLab (`testing/mock_oidc.py`)
+
+`create_mock_oidc_app(issuer, users=...)` is a small OIDC provider with
+discovery, JWKS, authorize, token and userinfo endpoints. It signs in whoever is
+named in `login_hint` (or shows a picker). The default users:
+
+| Username | Groups | Notes |
+|---|---|---|
+| `alice` | `eng`, `eng/platform` | |
+| `bob` | `eng` | |
+| `carol` | `sales` | not allowed on the default test server |
+| `admin` | `eng`, `eng/chat-admins` | server admin |
+
+Pass `users=[MockUser(...)]` for other cases. `fcs mock-oidc` runs the same app
+for local development and the Docker Compose stack. It is not for production.
+
+### `FederationNetwork`
+
+Several in-process servers that federate through a `RoutingTransport`, which
+sends each outgoing request to the ASGI app registered for its host name. They
+discover each other through `/.well-known/matrix/server` like real servers and
+share one mock GitLab.
+
+```python
+net = FederationNetwork()
+eng = net.homeserver("eng.corp.example")
+sales = net.homeserver("sales.corp.example", auth={"gitlab": {"allowed_groups": ["sales"]}})
+async with eng, sales:
+    ...
+    await net.settle()        # wait until federation and agent work is idle
+    net.partition("sales.corp.example")   # requests to sales now fail
+    net.heal("sales.corp.example")        # and work again; senders retry at once
+```
+
+`net.homeserver()` defaults federation to `mode="open"` with short retry delays
+(0.05 s initial, 0.2 s max). The `servers` fixture in
+`tests/integration/conftest.py` gives `(net, eng, sales)`.
+
+`settle()` calls `federation.outbound.wait_idle()` and `agents_idle()` on every
+server, three rounds, since one server's delivery can cause work on another.
+Prefer it to sleeping.
+
+## CI (`.github/workflows/ci.yml`)
+
+| Job | What it runs |
+|---|---|
+| `lint` | ruff check, ruff format check, mypy (strict settings from `pyproject.toml`) |
+| `test` | pytest on six combinations: Python 3.11 and 3.13 on SQLite with the memory bus; 3.13 with SQLite + Redis, Postgres 16 + memory, Postgres + Redis, Postgres + Dragonfly |
+| `e2e` | `npm ci` in `tests/e2e/js`, then `pytest tests/e2e` (matrix-js-sdk) |
+| `example-client` | `npm ci && npm run build` in `examples/vue-client` |
+
+pytest runs with `asyncio_mode = "auto"`, and deprecation warnings raised from
+`fast_chat_server` are errors.
+
+## End-to-end test
+
+`tests/e2e/test_matrix_js_sdk.py` starts the mock OIDC provider and a real
+server process on free ports, then runs `tests/e2e/js/e2e.mjs`, which logs in
+through SSO with `matrix-js-sdk` and exercises rooms, invites, messages, typing, receipts,
+profile changes, media, redaction and back-pagination through the SDK. It is skipped
+unless `node` is installed and `npm ci` has been run in `tests/e2e/js`.
+
+## Writing tests
+
+- Test through HTTP with the harness where possible; reach into
+  `hs.server.<service>` only to set up state that has no API or to assert on it.
+- For anything federated, use `FederationNetwork` and `settle()`; never
+  `asyncio.sleep` to wait for delivery.
+- Background work must be awaited with the `wait_idle` helpers. They wait on
+  pending tasks with `asyncio.wait`; gathering already finished tasks does not
+  yield to the event loop and can spin.
+- Agents: use Pydantic AI's `FunctionModel` or `TestModel`; no real LLM calls.
+- New migrations: run the suite with `FCS_TEST_DATABASE_URL` set, since SQLite and
+  Postgres differ in types and locking.
+- Check a fix with a mutation: break the code it protects and confirm the test
+  fails.
+
+## Not covered yet
+
+There is no Complement run, no test against a real GitLab, no interoperability
+test with Synapse or another homeserver, and no load test. See the
+[roadmap](ROADMAP.md).
