@@ -33,9 +33,10 @@ async def test_private_receipts_are_only_visible_to_their_sender(hs: TestHomeser
     await bob.post(f"/v3/rooms/{room}/receipt/m.read.private/{event_id}", {})
 
     # Bob sees his own private receipt, incrementally and in an initial sync.
-    assert bob.user_id in receipts_in(await bob.sync(since=bob_since), room)[event_id][
-        "m.read.private"
-    ]
+    assert (
+        bob.user_id
+        in receipts_in(await bob.sync(since=bob_since), room)[event_id]["m.read.private"]
+    )
     assert bob.user_id in receipts_in(await bob.sync(), room)[event_id]["m.read.private"]
     # Alice sees nothing of it.
     for sync in (await alice.sync(since=alice_since), await alice.sync()):

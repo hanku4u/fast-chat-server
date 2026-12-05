@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, SecretStr, field_validator, model_validat
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from fast_chat_server.core.ids import InvalidIdError, parse_server_name
+from fast_chat_server.core.redirects import check_redirect_pattern
 from fast_chat_server.core.room_versions import CREATABLE_ROOM_VERSIONS, DEFAULT_ROOM_VERSION
 
 # Spec versions advertised on /_matrix/client/versions. matrix-js-sdk refuses to talk
@@ -64,8 +65,17 @@ class GitLabSettings(BaseModel):
 class AuthSettings(BaseModel):
     provider: Literal["gitlab"] = "gitlab"
     gitlab: GitLabSettings = Field(default_factory=GitLabSettings)
+    # Absolute http(s) URLs; fnmatch wildcards only after the host, e.g.
+    # "https://ui.example/*" (see core/redirects.py).
     sso_redirect_allowlist: list[str] = Field(default_factory=list)
     access_token_lifetime_seconds: int = 3600
+
+    @field_validator("sso_redirect_allowlist")
+    @classmethod
+    def _valid_redirect_patterns(cls, patterns: list[str]) -> list[str]:
+        for pattern in patterns:
+            check_redirect_pattern(pattern)
+        return patterns
 
 
 class MediaSettings(BaseModel):

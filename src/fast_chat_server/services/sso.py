@@ -11,7 +11,6 @@ parts are the claim names (``nickname``, ``groups_direct``).
 from __future__ import annotations
 
 import base64
-import fnmatch
 import hashlib
 import json
 import secrets
@@ -24,6 +23,7 @@ from joserfc import jwt
 from joserfc.errors import JoseError
 from joserfc.jwk import KeySet
 
+from fast_chat_server.core.redirects import redirect_url_allowed
 from fast_chat_server.errors import ErrCode, MatrixError
 
 if TYPE_CHECKING:
@@ -69,8 +69,7 @@ class SsoService:
         return ""
 
     def check_redirect_url(self, url: str) -> None:
-        allowlist = self.server.settings.auth.sso_redirect_allowlist
-        if not any(url == pattern or fnmatch.fnmatchcase(url, pattern) for pattern in allowlist):
+        if not redirect_url_allowed(url, self.server.settings.auth.sso_redirect_allowlist):
             raise MatrixError(
                 400, ErrCode.FORBIDDEN, "redirectUrl is not in the SSO redirect allowlist"
             )

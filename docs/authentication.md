@@ -135,15 +135,18 @@ way: configuring `eng/platform` does not admit a user whose only group is `eng`.
 
 ### Redirect allowlist
 
-`SsoService.check_redirect_url` accepts `redirectUrl` if it equals an entry of
-`auth.sso_redirect_allowlist` or matches it with `fnmatch.fnmatchcase`
-(case-sensitive shell-style patterns: `*`, `?`, `[...]`). Otherwise the result
-is `400 M_FORBIDDEN`. The default allowlist is empty, so SSO is unusable until
-you configure it.
+`SsoService.check_redirect_url` accepts `redirectUrl` only if it matches an entry
+of `auth.sso_redirect_allowlist` (`core/redirects.py`). Otherwise the result is
+`400 M_FORBIDDEN`. The default allowlist is empty, so SSO is unusable until you
+configure it.
 
-`*` matches any characters, including `/`, `.` and `?`. Always end the host part
-before the wildcard: `https://chat.eng.corp.example/*` is safe,
-`https://chat.eng.corp.example*` also matches `https://chat.eng.corp.example.evil.test/`.
+Each entry is an absolute `http`/`https` URL. The scheme, host and port must match
+exactly; the host is compared case-insensitively. Shell-style wildcards (`*`,
+`?`, `[...]`, via `fnmatch.fnmatchcase`) apply only to the part after the host.
+For example, `https://chat.eng.corp.example/*` allows any page on that origin.
+An entry with a wildcard in its scheme or host, such as `https://chat.eng.corp.example*`,
+fails settings validation at startup. A `redirectUrl` with credentials
+(`user@host`), a backslash, whitespace or control characters is always refused.
 
 ### Login tokens
 
@@ -310,7 +313,7 @@ All under `auth` (`AuthSettings`) and `auth.gitlab` (`GitLabSettings`) in
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
 | `auth.provider` | `"gitlab"` | `"gitlab"` | Only value supported |
-| `auth.sso_redirect_allowlist` | `list[str]` | `[]` | Allowed `redirectUrl` values or `fnmatch` patterns |
+| `auth.sso_redirect_allowlist` | `list[str]` | `[]` | Allowed `redirectUrl` values; wildcards only after the host (e.g. `https://ui.example/*`) |
 | `auth.access_token_lifetime_seconds` | `int` | `3600` | Lifetime of access tokens issued with a refresh token |
 | `auth.gitlab.issuer` | `str \| None` | `None` | OIDC issuer URL, e.g. `https://gitlab.corp.example` |
 | `auth.gitlab.client_id` | `str \| None` | `None` | OAuth application ID |
