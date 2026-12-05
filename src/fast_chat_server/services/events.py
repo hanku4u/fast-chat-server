@@ -27,6 +27,7 @@ from fast_chat_server.core.canonical_json import encode_canonical_json
 from fast_chat_server.core.hashing import compute_event_id, hash_and_sign_event
 from fast_chat_server.core.room_versions import RoomVersion, get_room_version
 from fast_chat_server.errors import ErrCode, MatrixError
+from fast_chat_server.observability import event_type_label
 from fast_chat_server.services.notifier import request_wake
 from fast_chat_server.services.util import now_ms
 from fast_chat_server.storage.models import (
@@ -351,6 +352,9 @@ class EventService:
         request_wake(session)
         persisted = {**signed, "event_id": event_id}
         session.info.setdefault(NEW_EVENTS_KEY, []).append(persisted)
+        self.server.metrics.events.labels(
+            "local", event_type_label(persisted["type"], "state_key" in persisted)
+        ).inc()
         return persisted
 
     async def persist_federated(
@@ -408,6 +412,10 @@ class EventService:
             )
         )
         await session.flush()
+        if not outlier:
+            self.server.metrics.events.labels(
+                "federation", event_type_label(event["type"], state_key is not None)
+            ).inc()
         for prev in event.get("prev_events", []):
             session.add(EventEdge(event_id=event_id, prev_event_id=prev))
         for auth in event.get("auth_events", []):

@@ -389,9 +389,20 @@ class AgentRuntime:
             run.status = status
             run.error = error
             run.finished_ts = now_ms()
+            metrics = self.server.metrics
+            agent = run.agent_user_id
+            metrics.agent_runs.labels(agent, status).inc()
+            if status != "awaiting_approval":
+                metrics.agent_duration.labels(agent).observe(
+                    max(run.finished_ts - run.created_ts, 0) / 1000
+                )
             if usage is not None:
-                run.input_tokens += int(getattr(usage, "input_tokens", 0) or 0)
-                run.output_tokens += int(getattr(usage, "output_tokens", 0) or 0)
+                input_tokens = int(getattr(usage, "input_tokens", 0) or 0)
+                output_tokens = int(getattr(usage, "output_tokens", 0) or 0)
+                metrics.agent_tokens.labels(agent, "input").inc(input_tokens)
+                metrics.agent_tokens.labels(agent, "output").inc(output_tokens)
+                run.input_tokens += input_tokens
+                run.output_tokens += output_tokens
                 run.requests += int(getattr(usage, "requests", 0) or 0)
                 run.tool_calls += int(getattr(usage, "tool_calls", 0) or 0)
 
@@ -465,6 +476,8 @@ class AgentRuntime:
                 output_type=[str, DeferredToolRequests],
                 instructions=self._run_instructions(agent, room_name, sender, names),
                 usage_limits=agent.usage_limits,
+                capabilities=self.server.tracing.agent_capabilities(),
+                metadata={"fcs.run_id": run_id, "matrix.room_id": room_id},
             )
             await self._handle_output(job, run_id, result, relation, root, sender)
         except asyncio.CancelledError:
@@ -528,6 +541,8 @@ class AgentRuntime:
                 deps=ctx,
                 output_type=[str, DeferredToolRequests],
                 usage_limits=agent.usage_limits,
+                capabilities=self.server.tracing.agent_capabilities(),
+                metadata={"fcs.run_id": run_id, "matrix.room_id": job.room_id},
             )
             await self._handle_output(
                 job,

@@ -30,7 +30,8 @@ import httpx
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.ext.asyncio import AsyncSession
-from starlette.routing import BaseRoute, Mount
+from starlette.routing import BaseRoute, Mount, Route
+from starlette.types import ASGIApp
 
 from fast_chat_server import __version__
 from fast_chat_server.api import admin as admin_api
@@ -45,10 +46,12 @@ from fast_chat_server.api.client import sync as client_sync
 from fast_chat_server.api.client import versions as client_versions
 from fast_chat_server.api.federation import server as federation_server
 from fast_chat_server.api.federation import version as federation_version
+from fast_chat_server.api.metrics import MetricsEndpoint
 from fast_chat_server.bus import Bus, create_bus
 from fast_chat_server.core.signing import SigningKey, load_or_create_signing_key, sign_json
 from fast_chat_server.errors import install_error_handlers
 from fast_chat_server.federation.service import FederationService
+from fast_chat_server.observability import Metrics, ObservabilityMiddleware, Tracing
 from fast_chat_server.services.admin import AdminService
 from fast_chat_server.services.auth import AuthService
 from fast_chat_server.services.ephemeral import TypingTracker, UserDataService
@@ -105,6 +108,8 @@ class MatrixServer:
         self._http_transport = http_transport
         self._http: httpx.AsyncClient | None = None
         self._notifier: StreamNotifier | None = None
+        self.metrics = Metrics(settings)
+        self.tracing = Tracing(settings)
         self.events = EventService(self)
         self.state = StateStore(self)
         self.federation = FederationService(self)
@@ -231,6 +236,7 @@ class MatrixServer:
             await hook(self)
         await self.federation.stop()
         await self.typing.stop()
+        self.tracing.shutdown()
         if self._notifier is not None:
             await self._notifier.stop()
             self._notifier = None
@@ -273,7 +279,9 @@ class MatrixServer:
 
     # --- ASGI apps --------------------------------------------------------------------
 
-    def _subapp(self, title: str, router: APIRouter, *, cors_origins: list[str] | None) -> FastAPI:
+    def _subapp(
+        self, title: str, router: APIRouter, *, cors_origins: list[str] | None, api: str
+    ) -> FastAPI:
         docs = self.settings.enable_docs
         app = FastAPI(
             title=f"fast-chat-server: {title}",
@@ -285,6 +293,9 @@ class MatrixServer:
         app.state.matrix_server = self
         install_error_handlers(app)
         app.include_router(router)
+        app.add_middleware(
+            ObservabilityMiddleware, api=api, metrics=self.metrics, tracing=self.tracing
+        )
         if cors_origins:
             app.add_middleware(
                 CORSMiddleware,
@@ -294,7 +305,7 @@ class MatrixServer:
             )
         return app
 
-    def _mounts(self) -> list[tuple[str, FastAPI]]:
+    def _mounts(self) -> list[tuple[str, ASGIApp]]:
         client = APIRouter()
         client.include_router(client_versions.router)
         client.include_router(client_auth.router)
@@ -309,36 +320,49 @@ class MatrixServer:
             fcs.include_router(extra)
         client_cors = self.settings.cors.allow_origins
 
-        mounts = [
+        mounts: list[tuple[str, ASGIApp]] = [
             (
                 "/.well-known/matrix",
-                self._subapp("well-known", well_known.router, cors_origins=["*"]),
+                self._subapp("well-known", well_known.router, cors_origins=["*"], api="well_known"),
             ),
             (
                 f"{self._client_prefix}/_matrix/client",
-                self._subapp("Client-Server API", client, cors_origins=client_cors),
+                self._subapp("Client-Server API", client, cors_origins=client_cors, api="client"),
             ),
             (
                 f"{self._client_prefix}/_matrix/media",
                 self._subapp(
-                    "Media (legacy paths)", media_api.legacy_router, cors_origins=client_cors
+                    "Media (legacy paths)",
+                    media_api.legacy_router,
+                    cors_origins=client_cors,
+                    api="media",
                 ),
             ),
             (
                 f"{self._client_prefix}/_fcs/v1",
-                self._subapp("fast-chat-server extensions", fcs, cors_origins=client_cors),
+                self._subapp(
+                    "fast-chat-server extensions", fcs, cors_origins=client_cors, api="fcs"
+                ),
             ),
             (
                 f"{self._client_prefix}/_fcs/admin/v1",
-                self._subapp("Admin API", admin_api.router, cors_origins=client_cors),
+                self._subapp("Admin API", admin_api.router, cors_origins=client_cors, api="admin"),
             ),
         ]
         if self.settings.federation.mode != "disabled":
             mounts += [
-                ("/_matrix/key", self._subapp("keys", key_api.router, cors_origins=None)),
+                (
+                    "/_matrix/key",
+                    self._subapp("keys", key_api.router, cors_origins=None, api="keys"),
+                ),
                 (
                     "/_matrix/federation",
-                    self._subapp("Server-Server API", self._federation_router(), cors_origins=None),
+                    self._subapp(
+                        "Server-Server API",
+                        self._federation_router(),
+                        cors_origins=None,
+                        api="federation",
+                    ),
                 ),
             ]
         return mounts
@@ -364,8 +388,7 @@ class MatrixServer:
         self._claim("install")
         self._client_prefix = _validate_prefix(client_prefix)
 
-        new_routes: list[BaseRoute] = [Mount(path, app=app) for path, app in self._mounts()]
-        host.router.routes[:0] = new_routes
+        host.router.routes[:0] = self._routes()
 
         host_lifespan: Callable[[Any], AbstractAsyncContextManager[Any]] = (
             host.router.lifespan_context
@@ -396,6 +419,12 @@ class MatrixServer:
             redoc_url=None,
             openapi_url=None,
         )
-        for path, sub in self._mounts():
-            app.mount(path, sub)
+        app.router.routes.extend(self._routes())
         return app
+
+    def _routes(self) -> list[BaseRoute]:
+        routes: list[BaseRoute] = [Mount(path, app=app) for path, app in self._mounts()]
+        if self.metrics.enabled:
+            # A bare ASGI app as endpoint: it handles every method itself.
+            routes.append(Route(self.settings.metrics.path, MetricsEndpoint(self)))
+        return routes

@@ -84,6 +84,7 @@ async def send_transaction(
         if version is None:
             continue  # rooms we aren't in: ignore (the spec allows dropping these)
         event: dict[str, Any] = {}
+        outcome = "accepted"
         try:
             event = await inbound.verified(pdu, version)
             results[event["event_id"]] = {}
@@ -91,6 +92,8 @@ async def send_transaction(
         except (PduError, SignatureError) as exc:
             event_id = event.get("event_id") or pdu.get("event_id") or "unknown"
             results[str(event_id)] = {"error": str(exc)}
+            outcome = "rejected"
+        server.metrics.federation_pdus_received.labels(origin, outcome).inc()
     for edu in edus:
         if isinstance(edu, dict):
             await inbound.handle_edu(origin, edu)

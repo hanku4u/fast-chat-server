@@ -284,11 +284,16 @@ class OutboundSender:
                     "sending to %s failed (%s); retry in %.1fs", destination, exc, backoff
                 )
                 self._backing_off.add(destination)
+                self.server.metrics.federation_backing_off.labels(destination).set(1)
                 await self._record(
                     destination, failures=failures, retry_after=now_ms() + int(backoff * 1000)
                 )
                 continue
             self._backing_off.discard(destination)
+            metrics = self.server.metrics
+            metrics.federation_backing_off.labels(destination).set(0)
+            metrics.federation_pdus_sent.labels(destination).inc(len(pdus))
+            metrics.federation_edus_sent.labels(destination).inc(len(edus))
             await self._record(destination, last=last, failures=0, retry_after=0)
 
     async def _record(

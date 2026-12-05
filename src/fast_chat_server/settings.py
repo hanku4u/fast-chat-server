@@ -75,6 +75,30 @@ class MediaSettings(BaseModel):
     allow_unauthenticated_download: bool = False
 
 
+class MetricsSettings(BaseModel):
+    """Prometheus metrics (needs ``fast-chat-server[metrics]``)."""
+
+    enabled: bool = False
+    # Served on the host app's root. Keep it off the public internet (reverse
+    # proxy rule), or require a token: scrapers send ``Authorization: Bearer``.
+    path: str = "/_fcs/metrics"
+    bearer_token: SecretStr | None = None
+
+
+class TracingSettings(BaseModel):
+    """OpenTelemetry tracing (needs ``fast-chat-server[tracing]``)."""
+
+    enabled: bool = False
+    # global: use the host's tracer provider (set up by the host app or by
+    # opentelemetry-instrument). otlp/console: the server sets up its own; OTLP
+    # reads the standard OTEL_EXPORTER_OTLP_* environment variables.
+    exporter: Literal["global", "otlp", "console"] = "global"
+    service_name: str = "fast-chat-server"
+    sample_ratio: float = Field(default=1.0, ge=0.0, le=1.0)
+    # Put prompts and model replies on agent spans. Off: chats stay out of traces.
+    agent_content: bool = False
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="FCS_", env_nested_delimiter="__", extra="ignore", frozen=True
@@ -102,6 +126,8 @@ class Settings(BaseSettings):
     cors: CorsSettings = Field(default_factory=CorsSettings)
     auth: AuthSettings = Field(default_factory=AuthSettings)
     media: MediaSettings = Field(default_factory=MediaSettings)
+    metrics: MetricsSettings = Field(default_factory=MetricsSettings)
+    tracing: TracingSettings = Field(default_factory=TracingSettings)
 
     spec_versions: list[str] = Field(default_factory=lambda: list(DEFAULT_SPEC_VERSIONS))
     enable_docs: bool = False

@@ -19,6 +19,11 @@ if TYPE_CHECKING:
 DISCOVERY_TTL_S = 3600
 
 
+def endpoint_label(path: str) -> str:
+    """``/_matrix/federation/v1/send/123`` -> ``/_matrix/federation/v1/send`` (no IDs)."""
+    return "/".join(path.split("?", 1)[0].split("/")[:5])
+
+
 class FederationError(Exception):
     def __init__(
         self, destination: str, message: str, status: int | None = None, body: Any = None
@@ -117,13 +122,31 @@ class FederationClient:
         if signed:
             headers["Authorization"] = self.authorization(method, destination, uri, content)
         body = encode_canonical_json(content) if content is not None else None
-        url = await self.base_url(destination) + uri
-        try:
-            resp = await self.server.http.request(
-                method, url, content=body, headers=headers, timeout=timeout
-            )
-        except httpx.HTTPError as exc:
-            raise FederationError(destination, f"request failed: {exc!r}") from exc
+        endpoint = endpoint_label(path)
+        metrics, tracing = self.server.metrics, self.server.tracing
+        start = time.perf_counter()
+        result = "error"
+        with tracing.span(
+            f"federation {method} {endpoint}",
+            {"http.request.method": method, "server.address": destination},
+            kind="client",
+        ) as span:
+            tracing.inject(headers)
+            try:
+                url = await self.base_url(destination) + uri
+                resp = await self.server.http.request(
+                    method, url, content=body, headers=headers, timeout=timeout
+                )
+                result = str(resp.status_code)
+                if span is not None:
+                    span.set_attribute("http.response.status_code", resp.status_code)
+            except httpx.HTTPError as exc:
+                raise FederationError(destination, f"request failed: {exc!r}") from exc
+            finally:
+                metrics.federation_requests.labels(destination, endpoint, result).inc()
+                metrics.federation_duration.labels(destination, endpoint).observe(
+                    time.perf_counter() - start
+                )
         try:
             data = resp.json()
         except (json.JSONDecodeError, ValueError):

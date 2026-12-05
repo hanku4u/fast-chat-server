@@ -37,6 +37,7 @@ from fast_chat_server.core.room_versions import RoomVersion, get_room_version
 from fast_chat_server.core.signing import SignatureError
 from fast_chat_server.federation.client import FederationError, q
 from fast_chat_server.federation.inbound import PduError
+from fast_chat_server.observability import event_type_label
 from fast_chat_server.services.events import load_event_json, pdu_without_id
 from fast_chat_server.storage.models import (
     CurrentStateEvent,
@@ -229,6 +230,9 @@ class BackfillHandler:
         self, session: AsyncSession, event: dict[str, Any], version: RoomVersion, position: int
     ) -> None:
         event_id = event["event_id"]
+        self.server.metrics.events.labels(
+            "backfill", event_type_label(event["type"], "state_key" in event)
+        ).inc()
         existing = await session.get(Event, event_id)
         if existing is not None:
             if existing.outlier:

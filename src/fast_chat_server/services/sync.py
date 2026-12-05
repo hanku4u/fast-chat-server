@@ -111,6 +111,19 @@ class SyncService:
         filter_json: dict[str, Any] | None,
         full_state: bool,
     ) -> dict[str, Any]:
+        with self.server.tracing.span(
+            "sync", {"matrix.initial": since is None, "matrix.timeout_ms": timeout_ms}
+        ):
+            return await self._sync(requester, since, timeout_ms, filter_json, full_state)
+
+    async def _sync(
+        self,
+        requester: Requester,
+        since: str | None,
+        timeout_ms: int,
+        filter_json: dict[str, Any] | None,
+        full_state: bool,
+    ) -> dict[str, Any]:
         since_token = SyncToken.parse(since) if since else None
         deadline = time.monotonic() + min(max(timeout_ms, 0), MAX_TIMEOUT_MS) / 1000
         notifier = self.server.notifier
