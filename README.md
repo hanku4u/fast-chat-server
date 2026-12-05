@@ -11,7 +11,10 @@ and frontend teams build their own clients with `matrix-js-sdk`.
 - **LLM agents** defined in Python on top of Pydantic AI. They appear in rooms as
   ordinary users.
 
-See [`docs/PLAN.md`](docs/PLAN.md) for the design, decisions and roadmap.
+Developer documentation, one page per part of the code, is in
+[`docs/`](docs/README.md). What is missing and planned next is in
+[`docs/ROADMAP.md`](docs/ROADMAP.md); the original design and decisions log is
+[`docs/PLAN.md`](docs/PLAN.md).
 
 > **Status: prototype.** Servers work end to end with `matrix-js-sdk`: SSO login,
 > rooms, messages, sync, media and agents. Department servers federate with each
@@ -257,6 +260,8 @@ Admin status itself is managed in GitLab, not through this API. A shutdown
 only affects this server's users: members on other servers stay in the room.
 
 ## Known limitations of the prototype
+
+The [roadmap](docs/ROADMAP.md) has the full list, with priorities.
 
 - Federation: history from before you joined a room on another server is
   fetched when you paginate back in `/messages`. Gaps in the middle of a
