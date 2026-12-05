@@ -6,8 +6,11 @@ from typing import Any
 
 import pytest
 
+from fast_chat_server.federation.client import FederationError
 from fast_chat_server.storage.models import Event
 from fast_chat_server.testing.harness import MatrixTestError, TestHomeserver
+from tests.integration.conftest import ENG
+from tests.integration.test_federation import joined_pair
 
 
 def receipts_in(sync: dict[str, Any], room_id: str) -> dict[str, Any]:
@@ -144,3 +147,41 @@ async def test_context_returns_state_at_the_event(hs: TestHomeserver) -> None:
     assert result["event"]["event_id"] == event_id
     topics = [e["content"]["topic"] for e in result["state"] if e["type"] == "m.room.topic"]
     assert topics == ["before"]
+
+
+async def test_federation_reads_need_a_joined_member(servers: Any) -> None:
+    """#15: a server whose users left can't read what happened after they left."""
+    net, eng, sales = servers
+    alice, carol, room = await joined_pair(net, eng, sales, name="Leaving")
+    as_sales = sales.server.federation.client
+
+    async def readable(event_id: str) -> bool:
+        try:
+            await as_sales.get_json(ENG, f"/_matrix/federation/v1/event/{event_id}")
+            await as_sales.get_json(
+                ENG, f"/_matrix/federation/v1/state_ids/{room}", query={"event_id": event_id}
+            )
+        except FederationError as exc:
+            assert exc.status == 403, exc
+            return False
+        return True
+
+    while_joined = await alice.send(room, "while carol is here")
+    await net.settle()
+    assert await readable(while_joined)
+
+    await carol.post(f"/v3/rooms/{room}/leave")
+    await net.settle()
+    after_leaving = await alice.send(room, "after carol left")
+    await alice.put(f"/v3/rooms/{room}/state/m.room.topic", {"topic": "secret plans"})
+
+    assert not await readable(after_leaving)
+    # History from while sales was in the room stays readable.
+    assert await readable(while_joined)
+    with pytest.raises(FederationError) as err:
+        await as_sales.get_json(
+            ENG,
+            f"/_matrix/federation/v1/backfill/{room}",
+            query={"v": [after_leaving], "limit": 10},
+        )
+    assert err.value.status == 403

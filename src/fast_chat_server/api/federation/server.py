@@ -19,6 +19,7 @@ from fast_chat_server.federation.inbound import PduError
 from fast_chat_server.services.events import load_event_json, pdu_without_id
 from fast_chat_server.services.util import now_ms
 from fast_chat_server.storage.models import (
+    CurrentStateEvent,
     Event,
     EventEdge,
     FederationInboundTxn,
@@ -35,24 +36,64 @@ MAX_PDUS = 50
 MAX_EDUS = 100
 
 
-async def _require_in_room(server: Any, session: Any, origin: str, room_id: str) -> Room:
-    """Origin must have (had) a member in the room to read from it."""
-    room: Room | None = await session.get(Room, room_id)
-    if room is None:
-        raise MatrixError(404, ErrCode.NOT_FOUND, "Unknown room")
+async def _origin_joined_now(session: Any, origin: str, room_id: str) -> bool:
     row = (
         await session.execute(
-            select(RoomMembership.user_id)
+            select(CurrentStateEvent.state_key)
             .where(
-                RoomMembership.room_id == room_id,
-                RoomMembership.user_id.endswith(f":{origin}"),
+                CurrentStateEvent.room_id == room_id,
+                CurrentStateEvent.type == "m.room.member",
+                CurrentStateEvent.state_key.endswith(f":{origin}"),
+                CurrentStateEvent.membership == "join",
             )
             .limit(1)
         )
     ).first()
-    if row is None:
-        raise MatrixError(403, ErrCode.FORBIDDEN, "Your server is not in this room")
-    return room
+    return row is not None
+
+
+async def _origin_joined_at(server: Any, session: Any, origin: str, event_id: str) -> bool:
+    """Whether the origin had a joined member in the state before or at an event."""
+    member_events: set[str] = set()
+    for state in (
+        await server.state.before(session, event_id),
+        await server.state.after(session, event_id),
+    ):
+        if state:
+            member_events |= {
+                member_event
+                for (event_type, state_key), member_event in state.items()
+                if event_type == "m.room.member" and state_key.endswith(f":{origin}")
+            }
+    if not member_events:
+        return False
+    row = (
+        await session.execute(
+            select(RoomMembership.event_id)
+            .where(
+                RoomMembership.event_id.in_(member_events),
+                RoomMembership.membership == "join",
+            )
+            .limit(1)
+        )
+    ).first()
+    return row is not None
+
+
+async def _require_in_room(
+    server: Any, session: Any, origin: str, room_id: str, at_event: str | None = None
+) -> Room:
+    """The origin may read from the room if one of its users is joined to it now, or,
+    for reads about one event, was joined at that event (so a server that left can
+    still read the history it was part of, and nothing after)."""
+    room: Room | None = await session.get(Room, room_id)
+    if room is None:
+        raise MatrixError(404, ErrCode.NOT_FOUND, "Unknown room")
+    if await _origin_joined_now(session, origin, room_id):
+        return room
+    if at_event is not None and await _origin_joined_at(server, session, origin, at_event):
+        return room
+    raise MatrixError(403, ErrCode.FORBIDDEN, "Your server is not in this room")
 
 
 def _pdu(row: Event) -> dict[str, Any]:
@@ -116,7 +157,7 @@ async def get_event(server: Server, origin: Origin, event_id: str) -> dict[str, 
         row = await session.get(Event, event_id)
         if row is None:
             raise MatrixError(404, ErrCode.NOT_FOUND, "Unknown event")
-        await _require_in_room(server, session, origin, row.room_id)
+        await _require_in_room(server, session, origin, row.room_id, at_event=event_id)
     return {
         "origin": server.settings.server_name,
         "origin_server_ts": now_ms(),
@@ -128,10 +169,10 @@ async def _state_at(
     server: Any, origin: str, room_id: str, event_id: str
 ) -> tuple[set[str], set[str]]:
     async with server.db.read() as session:
-        await _require_in_room(server, session, origin, room_id)
         row = await session.get(Event, event_id)
         if row is None or row.room_id != room_id:
             raise MatrixError(404, ErrCode.NOT_FOUND, "Unknown event")
+        await _require_in_room(server, session, origin, room_id, at_event=event_id)
         before = await server.state.before(session, event_id)
         if before is None:
             raise MatrixError(404, ErrCode.NOT_FOUND, "State at this event is unknown")
@@ -160,7 +201,7 @@ async def state(server: Server, origin: Origin, room_id: str, event_id: str) -> 
 @router.get("/v1/event_auth/{room_id}/{event_id}")
 async def event_auth(server: Server, origin: Origin, room_id: str, event_id: str) -> dict[str, Any]:
     async with server.db.read() as session:
-        await _require_in_room(server, session, origin, room_id)
+        await _require_in_room(server, session, origin, room_id, at_event=event_id)
         events, _ = await server.state.event_map(session, [event_id])
         if event_id not in events:
             raise MatrixError(404, ErrCode.NOT_FOUND, "Unknown event")
