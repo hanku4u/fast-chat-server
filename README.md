@@ -48,7 +48,7 @@ matrix.install(app, client_prefix="/chat")
 |---|---|
 | `/.well-known/matrix/*` | discovery for clients and servers |
 | `/chat/_matrix/client/*` | Client-Server API (the prefix is up to you) |
-| `/chat/_matrix/media/*` | media upload and download |
+| `/chat/_matrix/media/*` | legacy media paths: upload and config (download only with `media.allow_unauthenticated_download`); authenticated downloads use `/chat/_matrix/client/v1/media/*` |
 | `/chat/_fcs/v1/*` | extensions: SSO callback, server info, agent catalogue |
 | `/_matrix/key/*` | this server's signing keys |
 | `/_matrix/federation/*` | Server-Server API |
