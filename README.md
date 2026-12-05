@@ -153,13 +153,17 @@ matrix.agents.register(helpdesk)  # before the app starts (before or after insta
 ## Running standalone
 
 ```bash
-# Not on PyPI yet: install from Git or a checkout.
-pip install 'fast-chat-server[all] @ git+https://github.com/hanku4u/fast-chat-server.git'
+pip install 'fast-chat-server[server]'
 export FCS_SERVER_NAME=eng.corp.example
 export FCS_DATABASE_URL=sqlite+aiosqlite:///./fcs.db
 export FCS_SIGNING_KEY_PATH=./signing.key
 fcs run --host 0.0.0.0 --port 8008
 ```
+
+Extras add optional parts: `server` (uvicorn, for `fcs run`), `postgres`,
+`redis`, `agents` (Pydantic AI), `metrics`, `tracing`, `testing` (the mock GitLab
+and `TestHomeserver`), and `all`. For example
+`pip install 'fast-chat-server[server,postgres,redis]'`.
 
 Other commands: `fcs migrate` applies database migrations (they also run at
 startup unless `FCS_AUTO_MIGRATE=false`), and `fcs gen-key` creates a signing key.

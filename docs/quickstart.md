@@ -61,11 +61,10 @@ name. For local development only (see `auth.dev_login` in
 
 ## 3. Add it to your own FastAPI app
 
-Install the package with the agents extra into your project. It isn't on PyPI
-yet, so install from Git (or `pip install -e` a checkout):
+Install the package with the agents extra into your project:
 
 ```bash
-pip install 'fast-chat-server[agents] @ git+https://github.com/hanku4u/fast-chat-server.git'
+pip install 'fast-chat-server[agents]'
 ```
 
 Save this as `app.py`:

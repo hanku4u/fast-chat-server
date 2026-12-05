@@ -1,10 +1,26 @@
 [project]
 name = "fast-chat-server"
-version = "0.1.0.dev0"
+dynamic = ["version", "readme"]
 description = "A Matrix homeserver packaged as a mountable FastAPI sub-application, with Pydantic AI agents."
-readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
+license-files = ["LICENSE"]
+keywords = ["matrix", "homeserver", "chat", "fastapi", "federation", "ai-agents"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Framework :: FastAPI",
+    "Framework :: AsyncIO",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Communications :: Chat",
+    "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
+    "Typing :: Typed",
+]
 dependencies = [
     "joserfc>=1.0",
     "fastapi>=0.115",
@@ -35,6 +51,13 @@ all = ["fast-chat-server[postgres,redis,server,testing,agents,metrics,tracing]"]
 [project.scripts]
 fcs = "fast_chat_server.cli:main"
 
+[project.urls]
+Homepage = "https://github.com/hanku4u/fast-chat-server"
+Documentation = "https://github.com/hanku4u/fast-chat-server/tree/HEAD/docs"
+Source = "https://github.com/hanku4u/fast-chat-server"
+Issues = "https://github.com/hanku4u/fast-chat-server/issues"
+Changelog = "https://github.com/hanku4u/fast-chat-server/releases"
+
 [dependency-groups]
 dev = [
     "pytest>=8",
@@ -50,11 +73,40 @@ dev = [
 ]
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27", "hatch-fancy-pypi-readme>=24.1"]
 build-backend = "hatchling.build"
+
+# The version lives in one place: fast_chat_server.__version__.
+[tool.hatch.version]
+path = "src/fast_chat_server/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/fast_chat_server"]
+
+# The sdist holds what's needed to build and test the package; not the example
+# client (node_modules), CI config or editor files.
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src",
+    "/tests",
+    "/docs",
+    "/README.md",
+    "/LICENSE",
+    "/pyproject.toml",
+]
+exclude = ["/tests/e2e/js/node_modules", "__pycache__"]
+
+# PyPI shows the README, where relative links (docs/quickstart.md) lead nowhere:
+# point them at the same files in the GitHub tag of this release.
+[tool.hatch.metadata.hooks.fancy-pypi-readme]
+content-type = "text/markdown"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
+path = "README.md"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '\]\((?!https?://|#|mailto:)([^)]+)\)'
+replacement = '](https://github.com/hanku4u/fast-chat-server/blob/v$HFPR_VERSION/\1)'
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

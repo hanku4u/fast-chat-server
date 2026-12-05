@@ -156,6 +156,10 @@ Prefer it to sleeping.
 | `e2e` | `npm ci` in `tests/e2e/js`, then `pytest tests/e2e` (matrix-js-sdk) |
 | `example-client` | `npm ci && npm run build` in `examples/vue-client`, then the browser tests (`npm run test:browser`, Playwright Chromium); screenshots and server logs are uploaded when they fail |
 
+CI runs on pushes to branches and on pull requests. Tag pushes don't trigger it
+directly: `release.yml` calls it (`workflow_call`) and publishes only if every
+job passes (see [releasing.md](releasing.md)).
+
 pytest runs with `asyncio_mode = "auto"`, and deprecation warnings raised from
 `fast_chat_server` are errors.
 

@@ -1,11 +1,11 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy'",
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy'",
     "python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform == 'emscripten'",
-    "(python_full_version < '3.15' and sys_platform != 'emscripten') or (python_full_version < '3.12' and sys_platform == 'emscripten')",
+    "python_full_version < '3.12' or (python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform != 'emscripten')",
 ]
 
 [[package]]
@@ -573,7 +573,6 @@ wheels = [
 
 [[package]]
 name = "fast-chat-server"
-version = "0.1.0.dev0"
 source = { editable = "." }
 dependencies = [
     { name = "aiosqlite" },
@@ -640,25 +639,33 @@ dev = [
 requires-dist = [
     { name = "aiosqlite", specifier = ">=0.20" },
     { name = "alembic", specifier = ">=1.13" },
+    { name = "asgi-lifespan", marker = "extra == 'all'", specifier = ">=2.1" },
     { name = "asgi-lifespan", marker = "extra == 'testing'", specifier = ">=2.1" },
+    { name = "asyncpg", marker = "extra == 'all'", specifier = ">=0.29" },
     { name = "asyncpg", marker = "extra == 'postgres'", specifier = ">=0.29" },
-    { name = "fast-chat-server", extras = ["postgres", "redis", "server", "testing", "agents", "metrics", "tracing"], marker = "extra == 'all'" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "joserfc", specifier = ">=1.0" },
+    { name = "opentelemetry-api", marker = "extra == 'all'", specifier = ">=1.25" },
     { name = "opentelemetry-api", marker = "extra == 'tracing'", specifier = ">=1.25" },
+    { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'all'", specifier = ">=1.25" },
     { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'tracing'", specifier = ">=1.25" },
+    { name = "opentelemetry-sdk", marker = "extra == 'all'", specifier = ">=1.25" },
     { name = "opentelemetry-sdk", marker = "extra == 'tracing'", specifier = ">=1.25" },
+    { name = "prometheus-client", marker = "extra == 'all'", specifier = ">=0.20" },
     { name = "prometheus-client", marker = "extra == 'metrics'", specifier = ">=0.20" },
     { name = "pydantic", specifier = ">=2.7" },
     { name = "pydantic-ai-slim", marker = "extra == 'agents'", specifier = ">=1.0" },
+    { name = "pydantic-ai-slim", marker = "extra == 'all'", specifier = ">=1.0" },
     { name = "pydantic-settings", specifier = ">=2.4" },
     { name = "pynacl", specifier = ">=1.5" },
+    { name = "redis", marker = "extra == 'all'", specifier = ">=5.0" },
     { name = "redis", marker = "extra == 'redis'", specifier = ">=5.0" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.30" },
+    { name = "uvicorn", extras = ["standard"], marker = "extra == 'all'", specifier = ">=0.30" },
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'server'", specifier = ">=0.30" },
 ]
-provides-extras = ["postgres", "redis", "agents", "server", "metrics", "tracing", "testing", "all"]
+provides-extras = ["agents", "all", "metrics", "postgres", "redis", "server", "testing", "tracing"]
 
 [package.metadata.requires-dev]
 dev = [

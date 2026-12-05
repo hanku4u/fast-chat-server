@@ -2,7 +2,9 @@ name: CI
 
 on:
   push:
+    branches: ["**"] # tags run CI through release.yml
   pull_request:
+  workflow_call: # release.yml runs the whole suite before publishing
 
 jobs:
   lint:
