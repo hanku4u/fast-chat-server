@@ -18,7 +18,7 @@ state at events (state groups) is stored here but loaded and written by
 | `storage/streams.py` | `allocate_stream_positions`, `current_stream_position`. |
 | `storage/migrate.py` | `upgrade_database`, `downgrade_database`, `alembic_config`. |
 | `storage/migrations/env.py` | Alembic environment (runtime connection or `FCS_DATABASE_URL`). |
-| `storage/migrations/versions/` | `0001_initial_schema` to `0005_admin_api`. |
+| `storage/migrations/versions/` | `0001_initial_schema` to `0006_agent_run_active_time`. |
 | `alembic.ini` (repo root) | Development only: used by the `alembic` command line. |
 | `services/state.py` | `StateStore`: state groups (delta encoding, cache) and state resolution against the database. |
 
@@ -196,7 +196,7 @@ events update them directly.
 | Table | Model | Notes |
 |---|---|---|
 | `media` | `Media` | Metadata only (`content_type`, `size`, `sha256`, uploader, `quarantined`). Files live on disk under `media.store_path` (`services/media.py`). |
-| `agent_runs` | `AgentRun` | One row per agent invocation: status, model, token and request counts, error. |
+| `agent_runs` | `AgentRun` | One row per agent invocation: status, model, token and request counts, active time, error. |
 | `agent_pending_approvals` | `AgentPendingApproval` | Runs paused on tools that need approval, with the pydantic-ai message history; survives restarts. |
 | `blocked_rooms` | `BlockedRoom` | Rooms shut down by an admin. |
 | `admin_audit` | `AdminAuditEntry` | Every admin API change; `detail` is JSON. |
@@ -238,7 +238,7 @@ giving it a negative position.
 ## Migrations
 
 Migrations are Alembic scripts in `storage/migrations/versions/`, numbered
-`0001` to `0005` (`file_template = %%(rev)s_%%(slug)s` in `alembic.ini`).
+`0001` to `0006` (`file_template = %%(rev)s_%%(slug)s` in `alembic.ini`).
 
 At runtime the server does not use `alembic.ini`. `storage/migrate.py` builds a
 `Config` pointing at the migrations directory, passes an open connection through
@@ -269,8 +269,8 @@ its own engine from `FCS_DATABASE_URL` (default `sqlite+aiosqlite:///./fcs-dev.d
    FCS_DATABASE_URL=sqlite+aiosqlite:///./dev.db uv run alembic revision --autogenerate -m "..."
    ```
 
-   Existing revision IDs are sequential (`"0001"` ... `"0005"`). Alembic generates
-   a random hex ID unless you pass one, so add `--rev-id 0006` (the next number)
+   Existing revision IDs are sequential (`"0001"` ... `"0006"`). Alembic generates
+   a random hex ID unless you pass one, so add `--rev-id 0007` (the next number)
    to keep the convention.
 3. Read the generated file. Check that it works on both SQLite (batch mode) and
    Postgres, that `downgrade()` reverses `upgrade()`, and that new non-null

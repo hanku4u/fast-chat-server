@@ -46,6 +46,7 @@ shares one connection between sessions, which background tasks can disturb.
 | `tests/integration/test_federation_fixes.py` | Regression tests for federation bugs #17–#28: extremities, redactions, failing `/state_ids`, bad EDUs, duplicate transactions, EDU retries, new destinations, the stream-position race, key rotation, outlier prev events. |
 | `tests/integration/test_security.py` | Regression tests for the security bugs #5–#16. |
 | `tests/integration/test_agents.py` | The Pydantic AI agent runtime with `FunctionModel`/`TestModel`. |
+| `tests/integration/test_agents_fixes.py` | Regression tests for agent bugs #29–#35: event triggers, approval failures, cancellation and crashes, remote approvers, thread fallbacks, run metrics. |
 | `tests/integration/test_admin.py` | The admin API. |
 | `tests/integration/test_observability.py` | Prometheus samples and a trace that crosses two servers. |
 | `tests/e2e/` | `matrix-js-sdk` (Node) against real `fcs run` processes. |

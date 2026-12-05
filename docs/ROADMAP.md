@@ -21,18 +21,6 @@ most are small.
 - **Remote alias lookups** return our own server in `servers`, not the servers
   the remote directory named (#47).
 
-### Agents
-
-- **`on.event` triggers can be ignored**: (#29) the "event received" prompt is only
-  added when history doesn't already end in a user message.
-- **Approvals**: (#30 to #34) a notice that failed to send is still stored with an empty
-  event ID; a resumed run cancelled at shutdown can't be approved again; resumed
-  runs lose the per-run instructions; approvals ignore `trust_remote_users`; a
-  plain "yes" in a thread can count as a reply to the approval notice.
-- **Agent metrics** (#35, #36) count approval runs twice and include the human wait in
-  the duration. `fcs_events_persisted_total` counts federated events before the
-  accept/reject decision, and backfilled events that were already stored.
-
 ### Operations
 
 - **The Docker image's default SQLite path is not writable** *(checked)*: (#37) it

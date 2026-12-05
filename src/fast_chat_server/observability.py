@@ -164,9 +164,15 @@ class Metrics:
         self.agent_runs = prom.Counter(
             "fcs_agent_runs", "Agent runs finished, by outcome", ["agent", "status"], registry=r
         )
+        self.agent_approvals = prom.Counter(
+            "fcs_agent_approval_requests",
+            "Agent runs paused to wait for a human's approval",
+            ["agent"],
+            registry=r,
+        )
         self.agent_duration = prom.Histogram(
             "fcs_agent_run_duration_seconds",
-            "Time from trigger to the end of an agent run",
+            "Time an agent run spent running (excluding approval waits), per finished run",
             ["agent"],
             buckets=(0.5, 1, 2.5, 5, 10, 20, 30, 60, 120, 300),
             registry=r,
@@ -188,6 +194,7 @@ class Metrics:
         "federation_edus_sent",
         "federation_backing_off",
         "agent_runs",
+        "agent_approvals",
         "agent_duration",
         "agent_tokens",
     )

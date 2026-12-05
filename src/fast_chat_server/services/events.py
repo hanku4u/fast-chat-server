@@ -419,15 +419,15 @@ class EventService:
             )
         )
         await session.flush()
-        if not outlier:
-            self.server.metrics.events.labels(
-                "federation", event_type_label(event["type"], state_key is not None)
-            ).inc()
         for prev in event.get("prev_events", []):
             session.add(EventEdge(event_id=event_id, prev_event_id=prev))
         for auth in event.get("auth_events", []):
             session.add(EventAuth(event_id=event_id, auth_event_id=auth))
         accepted = not rejected_reason and not soft_failed
+        if accepted and not outlier:  # what clients see; rejected events aren't counted
+            self.server.metrics.events.labels(
+                "federation", event_type_label(event["type"], state_key is not None)
+            ).inc()
         if event["type"] == "m.room.member" and state_key is not None and not rejected_reason:
             session.add(
                 RoomMembership(

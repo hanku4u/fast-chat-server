@@ -230,9 +230,6 @@ class BackfillHandler:
         self, session: AsyncSession, event: dict[str, Any], version: RoomVersion, position: int
     ) -> None:
         event_id = event["event_id"]
-        self.server.metrics.events.labels(
-            "backfill", event_type_label(event["type"], "state_key" in event)
-        ).inc()
         existing = await session.get(Event, event_id)
         if existing is not None:
             if existing.outlier:
@@ -272,6 +269,10 @@ class BackfillHandler:
             )
         )
         await session.flush()
+        if reason is None:  # newly stored and accepted
+            self.server.metrics.events.labels(
+                "backfill", event_type_label(event["type"], "state_key" in event)
+            ).inc()
         for prev in event.get("prev_events", []):
             session.add(EventEdge(event_id=event_id, prev_event_id=prev))
         for auth_id in event.get("auth_events", []):

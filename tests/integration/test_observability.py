@@ -194,3 +194,45 @@ async def test_agent_metrics_and_spans(tmp_path: Any) -> None:
         # Message content stays out of traces unless tracing.agent_content is on.
         for span in exporter.get_finished_spans():
             assert "secret plans" not in str(dict(span.attributes or {}))
+
+
+async def test_event_counter_skips_rejected_and_duplicate_events(tmp_path: Any) -> None:
+    """#36: fcs_events_persisted_total counts accepted federated events only, and
+    backfilled events only when they are new."""
+    from fast_chat_server.core.room_versions import get_room_version
+    from fast_chat_server.services.events import load_event_json
+    from tests.integration.test_federation_fixes import forge, send_txn
+
+    net = FederationNetwork()
+    eng = net.homeserver(ENG, database_url=f"sqlite+aiosqlite:///{tmp_path}/e.db", metrics=METRICS)
+    sales = net.homeserver(
+        SALES,
+        database_url=f"sqlite+aiosqlite:///{tmp_path}/s.db",
+        auth={"gitlab": {"allowed_groups": ["sales"]}},
+    )
+    async with eng, sales:
+        alice, carol, room = await joined_pair(net, eng, sales)
+        # Carol (power 0) may not rename the room: eng rejects the event.
+        pdu, _ = await forge(
+            sales, room, carol.user_id, {"name": "mine now"}, type="m.room.name", state_key=""
+        )
+        response = await send_txn(sales, ENG, "t36", [pdu], [])
+        assert "error" in next(iter(response["pdus"].values()))
+        await carol.send(room, "accepted")
+        await net.settle()
+
+        _, text = await scrape(alice)
+        fed = {"source": "federation"}
+        assert sample(text, "fcs_events_persisted_total", type="m.room.name", **fed) == 0
+        assert sample(text, "fcs_events_persisted_total", type="m.room.message", **fed) == 1
+
+        # Backfilling an event we already have doesn't count it again.
+        message = await alice.send(room, "already here")
+        async with eng.server.transaction() as session:
+            row = await eng.server.events.get_events(session, [message])
+            event = load_event_json(row[message].json, message)
+            await eng.server.federation.backfill._store_one(
+                session, event, get_room_version("11"), -1
+            )
+        _, text = await scrape(alice)
+        assert sample(text, "fcs_events_persisted_total", source="backfill") == 0

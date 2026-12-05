@@ -302,6 +302,8 @@ class AgentRun(Base):
     output_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
     requests: Mapped[int] = mapped_column(Integer, default=0)
     tool_calls: Mapped[int] = mapped_column(Integer, default=0)
+    # Time spent running, excluding any wait for a human's approval.
+    active_ms: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     error: Mapped[str | None] = mapped_column(Text)
     created_ts: Mapped[int] = mapped_column(BigInteger)
     finished_ts: Mapped[int | None] = mapped_column(BigInteger)
