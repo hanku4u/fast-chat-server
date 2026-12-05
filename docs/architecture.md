@@ -55,7 +55,9 @@ constructor but opens no connections. Runtime resources are created in
 
 Accessing `server.db` before startup raises `RuntimeError`. `shutdown()` runs
 hooks in reverse, stops federation and typing, flushes tracing, then closes the
-notifier, HTTP client, bus and database.
+notifier, HTTP client, bus and database; a failure in one step is logged and the
+rest still run. If `startup()` fails part-way (Redis unreachable, a hook
+raising), it calls `shutdown()` to close what it opened, then re-raises.
 
 The signing key comes from `settings.signing_key` (a key line), else
 `signing_key_path` (created if missing), else an ephemeral key with a warning.
@@ -98,7 +100,7 @@ advertises and where SSO redirects return.
 | Method | Use |
 |---|---|
 | `on_startup(hook)` / `on_shutdown(hook)` | async hooks taking the server |
-| `add_fcs_router(router)` | extra routes under `{prefix}/_fcs/v1` (must be called before serving) |
+| `add_fcs_router(router)` | extra routes under `{prefix}/_fcs/v1` (may be called after `install()`; the routes are added to the mounted app) |
 | `add_event_listener(fn)` | synchronous callback for every newly persisted event, called after commit |
 | `server.agents.register(agent)` | register a `MatrixAgent` (see [agents.md](agents.md)) |
 

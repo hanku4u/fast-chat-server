@@ -17,7 +17,13 @@ from fast_chat_server.core.room_versions import CREATABLE_ROOM_VERSIONS, get_roo
 from fast_chat_server.errors import ErrCode, MatrixError
 from fast_chat_server.services.events import TxnKey
 from fast_chat_server.services.util import now_ms
-from fast_chat_server.storage.models import BlockedRoom, CurrentStateEvent, Room, User
+from fast_chat_server.storage.models import (
+    BlockedRoom,
+    CurrentStateEvent,
+    ForgottenRoom,
+    Room,
+    User,
+)
 from fast_chat_server.storage.models import RoomAlias as RoomAliasRow
 
 if TYPE_CHECKING:
@@ -129,6 +135,29 @@ class RoomService:
         if membership not in allowed:
             raise MatrixError(403, ErrCode.FORBIDDEN, f"{user_id} is not in room {room_id}")
 
+    async def forget(self, session: AsyncSession, room_id: str, user_id: str) -> None:
+        """Forget a room the user has left: no more history, no more /sync entries."""
+        row = (
+            await session.execute(
+                select(CurrentStateEvent.membership, CurrentStateEvent.event_id).where(
+                    CurrentStateEvent.room_id == room_id,
+                    CurrentStateEvent.type == "m.room.member",
+                    CurrentStateEvent.state_key == user_id,
+                )
+            )
+        ).one_or_none()
+        if row is None:
+            raise MatrixError(404, ErrCode.NOT_FOUND, "You have never been in this room")
+        membership, event_id = row
+        if membership not in ("leave", "ban"):
+            raise MatrixError(400, ErrCode.UNKNOWN, "Leave the room before forgetting it")
+        existing = await session.get(ForgottenRoom, (user_id, room_id))
+        if existing is None:
+            existing = ForgottenRoom(user_id=user_id, room_id=room_id)
+            session.add(existing)
+        existing.membership_event_id = event_id
+        existing.forgotten_ts = now_ms()
+
     async def set_directory_visibility(
         self, session: AsyncSession, room_id: str, requester: Requester, public: bool
     ) -> None:
@@ -154,6 +183,17 @@ class RoomService:
     # --- aliases ----------------------------------------------------------------------
 
     async def resolve_alias(self, session: AsyncSession, alias: str) -> str:
+        room_id, _servers = await self.resolve_alias_servers(session, alias)
+        return room_id
+
+    async def resolve_alias_servers(
+        self, session: AsyncSession, alias: str
+    ) -> tuple[str, list[str]]:
+        """The room an alias points to, and servers to join it through.
+
+        For a remote alias, the servers its own server named. For ours, this
+        server first, then the other servers with users in the room.
+        """
         try:
             parsed = RoomAlias.parse(alias)
         except InvalidIdError as exc:
@@ -161,8 +201,8 @@ class RoomService:
         if parsed.server_name != self.server.settings.server_name:
             if not self.server.federation.enabled:
                 raise MatrixError(404, ErrCode.NOT_FOUND, "Federation is disabled")
-            remote_id, _ = await self.server.federation.membership.resolve_remote_alias(alias)
-            return str(remote_id)
+            remote_id, servers = await self.server.federation.membership.resolve_remote_alias(alias)
+            return str(remote_id), servers
         room_id = (
             await session.execute(
                 select(RoomAliasRow.room_id).where(RoomAliasRow.room_alias == alias)
@@ -170,7 +210,8 @@ class RoomService:
         ).scalar_one_or_none()
         if room_id is None:
             raise MatrixError(404, ErrCode.NOT_FOUND, "Room alias not found")
-        return room_id
+        others = await self.server.federation.outbound.servers_in_room(session, room_id)
+        return room_id, [self.server.settings.server_name, *sorted(others)]
 
     async def create_alias(
         self, session: AsyncSession, alias: str, room_id: str, creator: str
@@ -224,6 +265,19 @@ class RoomService:
                 raise MatrixError(400, ErrCode.INVALID_PARAM, str(exc)) from None
         if body.get("invite_3pid"):
             raise MatrixError(400, ErrCode.UNRECOGNIZED, "3PID invites are not supported")
+        initial_state = body.get("initial_state") or []
+        if not isinstance(initial_state, list) or not all(
+            isinstance(item, dict)
+            and isinstance(item.get("type"), str)
+            and isinstance(item.get("content", {}), dict)
+            and isinstance(item.get("state_key", ""), str)
+            for item in initial_state
+        ):
+            raise MatrixError(
+                400,
+                ErrCode.BAD_JSON,
+                "initial_state must be a list of {type, state_key, content} objects",
+            )
 
         room_id = str(RoomID.generate(settings.server_name))
         alias = None
@@ -284,7 +338,7 @@ class RoomService:
                 {"history_visibility": preset_values["history_visibility"]},
             )
             await send("m.room.guest_access", {"guest_access": preset_values["guest"]})
-            for item in body.get("initial_state", []) or []:
+            for item in initial_state:
                 await send(
                     str(item["type"]), dict(item.get("content", {})), str(item.get("state_key", ""))
                 )

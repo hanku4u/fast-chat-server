@@ -66,11 +66,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     from fast_chat_server.app import MatrixServer
     from fast_chat_server.settings import Settings
 
-    settings = Settings()
-    if settings.database_url.startswith("sqlite") and args.workers > 1:
-        print("SQLite supports a single worker; use Postgres for --workers > 1", file=sys.stderr)
-        return 1
-    server = MatrixServer(settings)
+    server = MatrixServer(Settings())
     # Long-polling /sync requests would otherwise hold up shutdown for up to their timeout.
     uvicorn.run(
         server.asgi_app,
@@ -126,7 +122,6 @@ def main(argv: list[str] | None = None) -> int:
     run = sub.add_parser("run", help="run a standalone server")
     run.add_argument("--host", default="127.0.0.1")
     run.add_argument("--port", type=int, default=8008)
-    run.add_argument("--workers", type=int, default=1, help=argparse.SUPPRESS)
     run.set_defaults(func=_cmd_run)
 
     mock = sub.add_parser("mock-oidc", help="run a fake GitLab OIDC provider (development only)")

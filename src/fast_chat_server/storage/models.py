@@ -1,9 +1,9 @@
-"""Initial schema: identity, rooms, events, state and server keys.
+"""The database schema: identity, rooms, events and state, media, account data,
+receipts, federation, agents and admin.
 
-Tables for media, account data, receipts and the federation outbox arrive with
-the phases that use them. Times are milliseconds since the epoch (BIGINT), as in
-Matrix. Event JSON is stored as canonical-JSON text so it can be re-served byte
-for byte.
+Migrations in ``storage/migrations/versions`` create it. Times are milliseconds
+since the epoch (BIGINT), as in Matrix. Event JSON is stored as canonical-JSON
+text so it can be re-served byte for byte.
 """
 
 from __future__ import annotations
@@ -146,7 +146,8 @@ class Event(Base):
     sender: Mapped[str] = mapped_column(ID)
     origin_server_ts: Mapped[int] = mapped_column(BigInteger)
     depth: Mapped[int] = mapped_column(BigInteger)
-    # Position in the local "events" stream; drives /sync. Unique and gap-tolerant.
+    # Position in the local "main" stream; drives /sync. Unique and gap-tolerant.
+    # Backfilled events get negative positions from the "backfill" stream.
     stream_ordering: Mapped[int] = mapped_column(BigInteger, unique=True)
     json: Mapped[str] = mapped_column(Text)
     # Outliers are known events whose place in the room DAG we haven't processed.
@@ -282,6 +283,21 @@ class Media(Base):
 
 
 # --- agents ---------------------------------------------------------------------
+
+
+class ForgottenRoom(Base):
+    """A room a user left and then forgot (``POST /rooms/{roomId}/forget``).
+
+    It applies to the membership event the user forgot at: a later membership
+    (a new invite or join) makes the room visible again.
+    """
+
+    __tablename__ = "forgotten_rooms"
+
+    user_id: Mapped[str] = mapped_column(ID, primary_key=True)
+    room_id: Mapped[str] = mapped_column(ID, primary_key=True)
+    membership_event_id: Mapped[str] = mapped_column(ID)
+    forgotten_ts: Mapped[int] = mapped_column(BigInteger)
 
 
 class AgentRun(Base):

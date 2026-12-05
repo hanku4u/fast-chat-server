@@ -91,6 +91,8 @@ class AuthSettings(BaseModel):
 class MediaSettings(BaseModel):
     store_path: Path = Path("media_store")
     max_upload_bytes: int = 50 * 1024 * 1024
+    # Total bytes one user may have uploaded (None: no limit).
+    max_bytes_per_user: int | None = None
     # Spec v1.11 deprecates unauthenticated /_matrix/media/v3/download; off by default.
     allow_unauthenticated_download: bool = False
 

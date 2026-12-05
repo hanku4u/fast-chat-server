@@ -32,25 +32,37 @@ path, `preview_url` (both prefixes), asynchronous upload (`POST
 `upload()` in `api/media.py`:
 
 1. If a `Content-Length` header is present and larger than `max_upload_bytes`,
-   413 `M_TOO_LARGE` before reading the body.
-2. Reads the body stream into memory, failing with 413 as soon as it exceeds
-   the limit (covers chunked uploads without `Content-Length`).
-3. Calls `MediaService.upload(user_id, data, content_type, filename)` with the
-   request's `Content-Type` (default `application/octet-stream`).
+   413 `M_TOO_LARGE` before reading the body. A `Content-Length` that isn't an
+   integer is 400 `M_INVALID_PARAM`.
+2. Calls `MediaService.upload(user_id, request.stream(), content_type, filename)`
+   with the request's `Content-Type` (default `application/octet-stream`).
 
-`MediaService.upload()` checks the size again, generates a 24-character media
-ID (`random_string(24)`, ASCII letters and digits), writes the file to a
-`.tmp` path and renames it into place with `os.replace()`, then inserts the
-`media` row in a transaction. It returns `mxc://{server_name}/{media_id}`,
-which the endpoint returns as `content_uri`.
+`MediaService.upload()`:
+
+1. If `max_bytes_per_user` is set and the user's stored media already reaches
+   it, 413 `M_TOO_LARGE`.
+2. Generates a 24-character media ID (`random_string(24)`, ASCII letters and
+   digits) and streams the body to a uniquely named `.tmp` file next to its
+   final path, computing the SHA-256 as it goes. The body is never held in
+   memory whole. Past `max_upload_bytes` it stops with 413 (this covers chunked
+   uploads without `Content-Length`).
+3. Checks the quota again with the real size.
+4. Inserts the `media` row in a transaction, then renames the file into place
+   with `os.replace()`.
+5. Deletes the `.tmp` file in a `finally`, so a failure at any step (including
+   the database insert) leaves no file behind.
+
+It returns `mxc://{server_name}/{media_id}`, which the endpoint returns as
+`content_uri`. The quota is approximate under concurrency: two uploads that
+start together both see the same usage.
 
 ### Download and thumbnail
 
 `_download()` calls `MediaService.get(server_name, media_id)`, which raises 404
 `M_NOT_FOUND` when:
 
-- `server_name` is not this server (remote media is not supported; the message
-  says "Remote media needs federation (Phase 2)"),
+- `server_name` is not this server (the message is "Remote media is not
+  supported"),
 - the media ID does not match `^[A-Za-z0-9_-]{1,255}$` (this also blocks path
   traversal; see the test below),
 - there is no `media` row, or the row is quarantined,
@@ -93,6 +105,7 @@ volume); nothing in the code replicates files.
 |---|---|---|---|
 | `store_path` | `FCS_MEDIA__STORE_PATH` | `media_store` | Root directory for files |
 | `max_upload_bytes` | `FCS_MEDIA__MAX_UPLOAD_BYTES` | 50 MiB | Upload limit; also reported as `m.upload.size` |
+| `max_bytes_per_user` | `FCS_MEDIA__MAX_BYTES_PER_USER` | `None` | Optional per-user storage quota in bytes |
 | `allow_unauthenticated_download` | `FCS_MEDIA__ALLOW_UNAUTHENTICATED_DOWNLOAD` | `false` | Enables the legacy `/_matrix/media/v3/download` path |
 
 ## Administration

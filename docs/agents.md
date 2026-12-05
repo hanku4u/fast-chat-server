@@ -39,15 +39,15 @@ matrix.agents.register(helpdesk)
 `MatrixServer.agents` (in `app.py`) creates the `AgentRuntime` lazily on first
 access. The runtime's constructor registers the catalogue router with
 `server.add_fcs_router()`, a startup hook, a shutdown hook and an event listener.
-`add_fcs_router()` raises `RuntimeError` once `install()` or `asgi_app` has been
-called, so **touch `matrix.agents` before installing the server into the host
-app**. In practice: build the server, register agents, then call
-`matrix.install(app, ...)`.
+`add_fcs_router()` also works after `install()` (it adds the routes to the
+already mounted app), so `matrix.agents` may be first used before or after
+`install()`. It raises `RuntimeError` if first used once the server has started:
+**register agents before the host app starts**.
 
 `register()` sets `agent.user_id` to `@<localpart>:<server_name>` and raises
 `ValueError` if that user ID is already registered. Registering after startup is
 supported by the runtime (it provisions the user in the background), but only if
-the runtime already existed before `install()`.
+the runtime already existed before startup.
 
 ## `MatrixAgent`
 
@@ -390,7 +390,7 @@ async def restart_service(ctx: RunContext[AgentContext[None]], name: str) -> str
     return f"{name} restarted"
 
 
-matrix.agents.register(ops)    # before install()
+matrix.agents.register(ops)    # before the app starts
 matrix.install(app, client_prefix="/chat")
 ```
 

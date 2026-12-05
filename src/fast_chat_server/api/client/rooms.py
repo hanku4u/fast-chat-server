@@ -13,6 +13,7 @@ from fast_chat_server.core.room_versions import get_room_version
 from fast_chat_server.errors import ErrCode, MatrixError
 from fast_chat_server.services.events import TxnKey, client_may_redact, visible_event
 from fast_chat_server.services.serialize import EventSerializer
+from fast_chat_server.services.util import int_param
 from fast_chat_server.storage.models import CurrentStateEvent, Event, Room
 
 router = APIRouter(prefix="/v3")
@@ -72,7 +73,9 @@ async def leave(server: Server, requester: Auth, room_id: str, body: Body) -> di
 
 
 @router.post("/rooms/{room_id}/forget")
-async def forget(requester: Auth, room_id: str) -> dict[str, Any]:
+async def forget(server: Server, requester: Auth, room_id: str) -> dict[str, Any]:
+    async with server.transaction() as session:
+        await server.rooms.forget(session, room_id, requester.user_id)
     return {}
 
 
@@ -169,7 +172,7 @@ async def put_state(
     server: Server, requester: Auth, room_id: str, event_type: str, body: Body, state_key: str = ""
 ) -> dict[str, Any]:
     if event_type == "m.room.member":
-        raise MatrixError(400, ErrCode.FORBIDDEN, "Use the membership endpoints")
+        raise MatrixError(403, ErrCode.FORBIDDEN, "Use the membership endpoints")
     async with server.transaction() as session:
         if event_type == "m.room.canonical_alias":
             for alias in [body.get("alias"), *(body.get("alt_aliases") or [])]:
@@ -331,7 +334,7 @@ async def typing(
     async with server.db.read() as session:
         await server.rooms.require_membership(session, room_id, user_id)
     await server.typing.set_typing(
-        room_id, user_id, bool(body.get("typing")), int(body.get("timeout", 30000))
+        room_id, user_id, bool(body.get("typing")), int_param(body.get("timeout"), "timeout", 30000)
     )
     return {}
 
@@ -380,8 +383,8 @@ async def read_markers(server: Server, requester: Auth, room_id: str, body: Body
 @router.get("/directory/room/{room_alias}")
 async def get_alias(server: Server, room_alias: str) -> dict[str, Any]:
     async with server.db.read() as session:
-        room_id = await server.rooms.resolve_alias(session, room_alias)
-    return {"room_id": room_id, "servers": [server.settings.server_name]}
+        room_id, servers = await server.rooms.resolve_alias_servers(session, room_alias)
+    return {"room_id": room_id, "servers": servers}
 
 
 @router.put("/directory/room/{room_alias}")
@@ -467,9 +470,10 @@ async def _public_rooms(server: Server, limit: int | None, search: str | None) -
                 continue
             chunk.append(entry)
     chunk.sort(key=lambda e: -int(e["num_joined_members"]))
+    total = len(chunk)
     if limit:
         chunk = chunk[:limit]
-    return {"chunk": chunk, "total_room_count_estimate": len(chunk)}
+    return {"chunk": chunk, "total_room_count_estimate": total}
 
 
 @router.get("/publicRooms")
@@ -480,4 +484,4 @@ async def public_rooms(server: Server, limit: int | None = None) -> dict[str, An
 @router.post("/publicRooms")
 async def search_public_rooms(server: Server, requester: Auth, body: Body) -> dict[str, Any]:
     term = (body.get("filter") or {}).get("generic_search_term")
-    return await _public_rooms(server, body.get("limit"), term)
+    return await _public_rooms(server, int_param(body.get("limit"), "limit", 0) or None, term)

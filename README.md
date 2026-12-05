@@ -124,7 +124,7 @@ async def close_ticket(ctx: RunContext[AgentContext[TicketService]], ticket_id: 
     return await ctx.deps.app.close(ticket_id)
 
 
-matrix.agents.register(helpdesk)  # before the app starts
+matrix.agents.register(helpdesk)  # before the app starts (before or after install())
 ```
 
 - Invite the agent to a room, or start a direct chat with it. It joins on its own.

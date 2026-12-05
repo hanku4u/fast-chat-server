@@ -108,6 +108,7 @@ Details: [`authentication.md`](authentication.md).
 |---|---|---|---|
 | `store_path` | `Path` | `media_store` (relative to the working directory) | Where uploaded files are stored, as `<store_path>/<first 2 chars>/<media_id>` |
 | `max_upload_bytes` | `int` | `52428800` (50 MiB) | Larger uploads get `413 M_TOO_LARGE`; also returned as `m.upload.size` from the media config endpoint |
+| `max_bytes_per_user` | `int \| None` | `None` | Total bytes of local media one user may store; an upload past it gets `413 M_TOO_LARGE`. `None` means no quota |
 | `allow_unauthenticated_download` | `bool` | `False` | Serve the deprecated unauthenticated `/_matrix/media/v3/download` paths |
 
 ## `metrics` (`MetricsSettings`)
@@ -217,11 +218,9 @@ client prefix (the client API is at `/_matrix/client`). uvicorn runs with
 `proxy_headers=True` and `timeout_graceful_shutdown=5`, so long-polling `/sync`
 requests don't delay shutdown for their full timeout.
 
-There is also a hidden `--workers` option (default 1). With a SQLite database
-and `--workers > 1` the command exits with an error. The value is not passed to
-uvicorn, so `fcs run` always runs one process. To run several workers, run
-several `fcs run` processes (or your own uvicorn/gunicorn setup) against
-Postgres and Redis.
+`fcs run` always runs one process; there is no `--workers` option. To run
+several workers, run several `fcs run` processes (or your own uvicorn/gunicorn
+setup) against Postgres and Redis.
 
 ### `fcs mock-oidc`
 
@@ -247,15 +246,14 @@ The image is based on `python:3.13-slim`:
    helpers, agents, metrics, tracing).
 3. Creates user `fcs` (uid 10001) and a `/data` volume owned by it, and runs as
    that user.
-4. Sets `FCS_SIGNING_KEY_PATH=/data/signing.key` and
-   `FCS_MEDIA__STORE_PATH=/data/media`, so the key is created on first start and
-   persisted with media in the volume.
+4. Sets `FCS_DATABASE_URL=sqlite+aiosqlite:////data/fcs.db`,
+   `FCS_SIGNING_KEY_PATH=/data/signing.key` and `FCS_MEDIA__STORE_PATH=/data/media`,
+   so the database, the key (created on first start) and media all persist in
+   the volume.
 5. Exposes port 8008 and runs `fcs run --host 0.0.0.0 --port 8008`.
 
-You still need to set at least `FCS_SERVER_NAME`, and normally
-`FCS_DATABASE_URL`, `FCS_REDIS_URL` and the `FCS_AUTH__...` settings. The default
-database URL would put a SQLite file in the working directory `/app`, which the
-`fcs` user cannot write to; use Postgres or point it at `/data`.
+You still need to set at least `FCS_SERVER_NAME` and the `FCS_AUTH__...`
+settings, and for production `FCS_DATABASE_URL` (Postgres) and `FCS_REDIS_URL`.
 
 ### Building behind a TLS-inspecting proxy
 

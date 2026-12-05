@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 
 class MetricsEndpoint:
-    """A bare ASGI app: every request under its mount path gets the metrics."""
+    """A bare ASGI app, routed at exactly ``metrics.path``; it handles every method."""
 
     def __init__(self, server: MatrixServer) -> None:
         self.server = server

@@ -10,37 +10,9 @@ code it lives, and roughly what done looks like.
 
 ## Known bugs
 
-Found while writing these docs by reading the code. Items marked *(checked)*
-were confirmed by reading the code paths end to end; the rest are likely but
-need a failing test first. Each is tracked as a GitHub issue labelled `bug`
-(numbers in brackets). Fix them before the Priority 1 work, or alongside it:
-most are small.
-
-### Federation
-
-- **Remote alias lookups** return our own server in `servers`, not the servers
-  the remote directory named (#47).
-
-### Operations
-
-- **The Docker image's default SQLite path is not writable** *(checked)*: (#37) it
-  resolves to `/app/fcs.db`, but only `/data` belongs to the `fcs` user. Default
-  `FCS_DATABASE_URL` to `/data` in the Dockerfile.
-- **`fcs run --workers`** (#38) is accepted (hidden) but ignored *(checked)*.
-- **A failed startup leaks** (#39) the database, bus and HTTP client
-  (`MatrixServer.startup` has no cleanup after the bus is created).
-- **`matrix.agents` must be first touched before `install()`**, (#40) since the
-  runtime registers a router; the README only says "before the app starts".
-- **The media file is written before its database row**, (#41) so a failed upload
-  leaves an orphan file; uploads are buffered in memory; no per-user quota.
-- **Bad input gives 500s**: (#42) non-integer typing `timeout` or user directory
-  `limit`, malformed upload `Content-Length`, `initial_state` items without
-  `type`, a token response without `id_token`.
-- **Small things**: (#43 to #46, #48) `PUT /state/m.room.member` answers 400 with `M_FORBIDDEN`;
-  the redact endpoint compares `room_version == "11"` instead of using
-  `redacts_in_content`; the remote media error still says "(Phase 2)";
-  `publicRooms` counts the total after the limit; `/forget` is a no-op; the
-  `api/metrics.py` and `storage/models.py` docstrings are out of date.
+The bugs found while writing these docs (#17 to #48) are fixed, each with a
+regression test. New bugs get a GitHub issue labelled `bug` and a failing test
+first.
 
 ## Priority 1: before a real department relies on it
 

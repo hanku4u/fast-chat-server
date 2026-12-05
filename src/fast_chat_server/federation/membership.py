@@ -80,7 +80,13 @@ class MembershipHandler:
             )
         except FederationError as exc:
             raise MatrixError(404, ErrCode.NOT_FOUND, f"Room alias {alias} not found") from exc
-        return str(body["room_id"]), [str(s) for s in body.get("servers") or [server_name]]
+        room_id = body.get("room_id") if isinstance(body, dict) else None
+        if not isinstance(room_id, str):
+            raise MatrixError(502, ErrCode.UNKNOWN, f"{server_name} gave no room for {alias}")
+        servers = body.get("servers")
+        if not isinstance(servers, list) or not all(isinstance(s, str) for s in servers):
+            servers = []
+        return room_id, servers or [server_name]
 
     async def _membership_template(
         self, destination: str, kind: str, room_id: str, user_id: str

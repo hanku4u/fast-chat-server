@@ -11,6 +11,7 @@ from fastapi.responses import FileResponse
 
 from fast_chat_server.api.deps import Auth, Server
 from fast_chat_server.errors import ErrCode, MatrixError
+from fast_chat_server.services.util import int_param
 
 client_router = APIRouter(prefix="/v1/media")
 legacy_router = APIRouter(prefix="/v3")
@@ -83,16 +84,12 @@ async def upload(
 ) -> dict[str, Any]:
     max_bytes = server.settings.media.max_upload_bytes
     length = request.headers.get("content-length")
-    if length and int(length) > max_bytes:
+    if length and int_param(length, "Content-Length", 0) > max_bytes:
         raise MatrixError(413, ErrCode.TOO_LARGE, "Upload is too large")
-    data = bytearray()
-    async for chunk in request.stream():
-        data.extend(chunk)
-        if len(data) > max_bytes:
-            raise MatrixError(413, ErrCode.TOO_LARGE, "Upload is too large")
+    # Streamed to a temporary file; the size limit is enforced as it arrives.
     content_uri = await server.media.upload(
         requester.user_id,
-        bytes(data),
+        request.stream(),
         request.headers.get("content-type", "application/octet-stream"),
         filename,
     )

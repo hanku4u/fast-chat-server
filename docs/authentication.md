@@ -89,7 +89,8 @@ in the Docker Compose stack).
    state can only be used once.
 2. Exchanges the code at `token_endpoint` (`grant_type=authorization_code`,
    `client_id`, `client_secret`, `redirect_uri`, `code_verifier`). Any non-200
-   response gives `403 M_FORBIDDEN`.
+   response gives `403 M_FORBIDDEN`; a 200 response that isn't JSON or has no
+   `id_token` gives `502 M_UNKNOWN`.
 3. Verifies the ID token: signature against the provider JWKS (RS256 or ES256;
    on failure the JWKS is refetched once to handle key rotation), and the
    claims `iss` (from metadata, falling back to the configured issuer), `aud`

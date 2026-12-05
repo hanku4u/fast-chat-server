@@ -47,6 +47,7 @@ shares one connection between sessions, which background tasks can disturb.
 | `tests/integration/test_security.py` | Regression tests for the security bugs #5–#16. |
 | `tests/integration/test_agents.py` | The Pydantic AI agent runtime with `FunctionModel`/`TestModel`. |
 | `tests/integration/test_agents_fixes.py` | Regression tests for agent bugs #29–#35: event triggers, approval failures, cancellation and crashes, remote approvers, thread fallbacks, run metrics. |
+| `tests/integration/test_api_ops_fixes.py` | Regression tests for ops, media and API bugs #37–#48: the Docker database path, `--workers`, startup cleanup, late agent registration, streamed uploads and quotas, 400s for bad input, `/forget`, `publicRooms` totals, remote alias servers. |
 | `tests/integration/test_admin.py` | The admin API. |
 | `tests/integration/test_observability.py` | Prometheus samples and a trace that crosses two servers. |
 | `tests/e2e/` | `matrix-js-sdk` (Node) against real `fcs run` processes. |
