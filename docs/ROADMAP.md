@@ -12,96 +12,99 @@ code it lives, and roughly what done looks like.
 
 Found while writing these docs by reading the code. Items marked *(checked)*
 were confirmed by reading the code paths end to end; the rest are likely but
-need a failing test first. Fix them before the Priority 1 work, or alongside it:
+need a failing test first. Each is tracked as a GitHub issue labelled `bug`
+(numbers in brackets). Fix them before the Priority 1 work, or alongside it:
 most are small.
 
 ### Security and access control
 
-- **Private read receipts are sent to everyone** *(checked)*. `/sync` returns
+- **Private read receipts are sent to everyone** *(checked)*. (#5) `/sync` returns
   every receipt row in the room, including other users' `m.read.private`
   (`services/sync.py`, `_joined_room`). They must go only to their owner.
-- **A shut-down room can be rejoined over federation** *(checked)*.
+- **A shut-down room can be rejoined over federation** *(checked)*. (#6)
   `make_join` checks `ensure_not_blocked`, but `send_join`
   (`federation/membership.py`, `send_membership`) does not, so a remote server
   that skips `make_join` gets in. Inbound `/send` doesn't check either.
-- **Access tokens without a refresh token never expire** *(checked)*
+- **Access tokens without a refresh token never expire** *(checked)* (#7)
   (`expires_ts` is NULL in `AuthService.issue_tokens`). Together with groups
   being checked only at login, a user removed from GitLab keeps access, admin
   rights included, until an admin logs them out.
-- **Login tokens and SSO state can be redeemed twice in a race.**
+- **Login tokens and SSO state can be redeemed twice in a race.** (#8)
   `consume_login_token` and `SsoService.finish` read then delete the cache
   entry; use an atomic get-and-delete (`GETDEL` on Redis).
-- **Concurrent refreshes of one refresh token** can both succeed instead of
+- **Concurrent refreshes of one refresh token** (#9) can both succeed instead of
   triggering reuse detection (`AuthService.refresh` reads `next_token_id`
   without a row lock).
-- **Logging in with an existing `device_id`** keeps that device's old tokens.
-- **The SSO redirect allowlist uses `fnmatch`**: `https://ui.example*` also
+- **Logging in with an existing `device_id`** (#10) keeps that device's old tokens.
+- **The SSO redirect allowlist uses `fnmatch`**: (#11) `https://ui.example*` also
   matches `https://ui.example.evil.test`. Patterns should end in `/*`.
-- **Admin search** passes `%` and `_` through to `LIKE` unescaped.
-- **Any joined member can publish a room** in the room directory
+- **Admin search** (#12) passes `%` and `_` through to `LIKE` unescaped.
+- **Any joined member can publish a room** (#13) in the room directory
   (`PUT /directory/list/room/{roomId}` has no power level check).
-- **`/rooms/{roomId}/event/{eventId}` and `/context`** can return rejected,
+- **`/rooms/{roomId}/event/{eventId}` and `/context`** (#14) can return rejected,
   soft-failed or outlier events (no `visible_event()` filter).
-- **Federation `/event` and `/state`** only check that the origin once had a
+- **Federation `/event` and `/state`** (#15) only check that the origin once had a
   member in the room.
-- **The metrics bearer token check** may answer 500 rather than 401 for a
+- **The metrics bearer token check** (#16) may answer 500 rather than 401 for a
   non-ASCII `Authorization` header (`hmac.compare_digest` on `str`).
 
 ### Event graph and federation
 
-- **More than 10 forward extremities lose tips** *(checked)*. A local event
+- **More than 10 forward extremities lose tips** *(checked)*. (#17) A local event
   references at most 10 (`MAX_PREV_EVENTS`), but `_persist` deletes all of the
   room's extremities (`services/events.py`).
-- **Room versions 3 to 5 over federation**: PDUs are parsed with strict
+- **Room versions 3 to 5 over federation**: (#18, #19) PDUs are parsed with strict
   canonical JSON, which rejects floats and large integers that those versions
   allow, and the error escapes as something other than `PduError`. The
   `m.room.aliases` auth rule for versions 1 to 5 is also missing.
-- **Redactions from the original event's server** are not honoured (only the
+- **Redactions from the original event's server** (#20) are not honoured (only the
   same sender or the redact power level).
-- **A failed `/state_ids` request or a malformed `user_id` in an EDU** makes the
+- **A failed `/state_ids` request or a malformed `user_id` in an EDU** (#21, #22) makes the
   whole inbound `/send` fail with 500 (`federation/inbound.py`).
-- **Duplicate inbound transactions** are processed twice when they arrive
+- **Duplicate inbound transactions** (#23) are processed twice when they arrive
   concurrently; `federation_inbound_txns` is never pruned.
-- **Outbound EDUs are dropped** when the transaction carrying them fails
+- **Outbound EDUs are dropped** (#24) when the transaction carrying them fails
   (`federation/outbound.py`).
-- **A new destination may be sent a room's whole local history**, if its
+- **A new destination may be sent a room's whole local history**, (#25) if its
   sender starts before the destination row exists (`last_stream=0`).
-- **Possible skipped PDUs on Postgres**: `_pending_pdus` reads the stream
+- **Possible skipped PDUs on Postgres**: (#26) `_pending_pdus` reads the stream
   position in a second query when fewer than 50 events are pending; under READ
   COMMITTED an event committed in between could be marked sent. Unconfirmed.
-- **No old signing keys**: `old_verify_keys` is always empty, so rotating the
+- **No old signing keys**: (#27) `old_verify_keys` is always empty, so rotating the
   key breaks verification of earlier events.
-- **The outlier fallback in `inbound.py`** (state before a `prev_event`) can
+- **Remote alias lookups** return our own server in `servers`, not the servers
+  the remote directory named (#47).
+- **The outlier fallback in `inbound.py`** (#28) (state before a `prev_event`) can
   never help: it returns `None` in the same cases as the first lookup.
 
 ### Agents
 
-- **`on.event` triggers can be ignored**: the "event received" prompt is only
+- **`on.event` triggers can be ignored**: (#29) the "event received" prompt is only
   added when history doesn't already end in a user message.
-- **Approvals**: a notice that failed to send is still stored with an empty
+- **Approvals**: (#30 to #34) a notice that failed to send is still stored with an empty
   event ID; a resumed run cancelled at shutdown can't be approved again; resumed
   runs lose the per-run instructions; approvals ignore `trust_remote_users`; a
   plain "yes" in a thread can count as a reply to the approval notice.
-- **Agent metrics** count approval runs twice and include the human wait in
+- **Agent metrics** (#35, #36) count approval runs twice and include the human wait in
   the duration. `fcs_events_persisted_total` counts federated events before the
   accept/reject decision, and backfilled events that were already stored.
 
 ### Operations
 
-- **The Docker image's default SQLite path is not writable** *(checked)*: it
+- **The Docker image's default SQLite path is not writable** *(checked)*: (#37) it
   resolves to `/app/fcs.db`, but only `/data` belongs to the `fcs` user. Default
   `FCS_DATABASE_URL` to `/data` in the Dockerfile.
-- **`fcs run --workers`** is accepted (hidden) but ignored *(checked)*.
-- **A failed startup leaks** the database, bus and HTTP client
+- **`fcs run --workers`** (#38) is accepted (hidden) but ignored *(checked)*.
+- **A failed startup leaks** (#39) the database, bus and HTTP client
   (`MatrixServer.startup` has no cleanup after the bus is created).
-- **`matrix.agents` must be first touched before `install()`**, since the
+- **`matrix.agents` must be first touched before `install()`**, (#40) since the
   runtime registers a router; the README only says "before the app starts".
-- **The media file is written before its database row**, so a failed upload
+- **The media file is written before its database row**, (#41) so a failed upload
   leaves an orphan file; uploads are buffered in memory; no per-user quota.
-- **Bad input gives 500s**: non-integer typing `timeout` or user directory
+- **Bad input gives 500s**: (#42) non-integer typing `timeout` or user directory
   `limit`, malformed upload `Content-Length`, `initial_state` items without
   `type`, a token response without `id_token`.
-- **Small things**: `PUT /state/m.room.member` answers 400 with `M_FORBIDDEN`;
+- **Small things**: (#43 to #46, #48) `PUT /state/m.room.member` answers 400 with `M_FORBIDDEN`;
   the redact endpoint compares `room_version == "11"` instead of using
   `redacts_in_content`; the remote media error still says "(Phase 2)";
   `publicRooms` counts the total after the limit; `/forget` is a no-op; the
