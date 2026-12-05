@@ -1,20 +1,16 @@
 <script setup lang="ts">
 import type { IMyDevice } from "matrix-js-sdk";
-import { computed, onMounted, ref } from "vue";
+import { onMounted, ref } from "vue";
 import ModalDialog from "./ModalDialog.vue";
 import UserAvatar from "./UserAvatar.vue";
 import { formatTs } from "../lib/fcs";
 import { uploadAvatar } from "../lib/media";
-import { errorText, logout, me, track } from "../lib/session";
-import { notify } from "../lib/store";
+import { errorText, logout, me } from "../lib/session";
+import { loadMyProfile, myProfile, notify } from "../lib/store";
 
 const emit = defineEmits<{ close: [] }>();
 const c = me();
-const user = computed(() => {
-  track();
-  return c.getUser(c.getUserId()!);
-});
-const displayName = ref(user.value?.displayName ?? "");
+const displayName = ref(myProfile.value.displayname ?? "");
 const devices = ref<IMyDevice[]>([]);
 const fileInput = ref<HTMLInputElement | null>(null);
 
@@ -26,6 +22,7 @@ onMounted(loadDevices);
 async function saveName(): Promise<void> {
   try {
     await c.setDisplayName(displayName.value.trim());
+    await loadMyProfile();
     notify("Display name updated in all your rooms");
   } catch (e) {
     notify(errorText(e), true);
@@ -37,6 +34,7 @@ async function changeAvatar(files: FileList | null): Promise<void> {
   if (!file) return;
   try {
     await c.setAvatarUrl(await uploadAvatar(file));
+    await loadMyProfile();
     notify("Avatar updated");
   } catch (e) {
     notify(errorText(e), true);
@@ -58,7 +56,7 @@ async function removeDevice(id: string): Promise<void> {
   <ModalDialog title="Your profile" wide @close="emit('close')">
     <div class="row top">
       <button class="avatar-button" title="Change avatar" @click="fileInput?.click()">
-        <UserAvatar :name="user?.displayName ?? c.getUserId()!" :mxc="user?.avatarUrl" :size="72" />
+        <UserAvatar :name="myProfile.displayname || c.getUserId()!" :mxc="myProfile.avatar_url" :size="72" />
         <span class="small">Change</span>
       </button>
       <input ref="fileInput" type="file" accept="image/*" hidden @change="changeAvatar(($event.target as HTMLInputElement).files)" />

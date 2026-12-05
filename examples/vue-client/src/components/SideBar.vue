@@ -2,21 +2,15 @@
 import type { Room } from "matrix-js-sdk";
 import { computed, ref } from "vue";
 import UserAvatar from "./UserAvatar.vue";
-import { adminInfo, agents, currentRoomId, dialog, directChat, isDirect, notify, openRoom, view } from "../lib/store";
+import { adminInfo, agents, myProfile, currentRoomId, dialog, directChat, isDirect, notify, openRoom, view } from "../lib/store";
 import { config, errorText, logout, me, serverOf, track } from "../lib/session";
 import { lastActivity, unreadCount } from "../lib/timeline";
 
 const c = me();
 const filter = ref("");
 
-const myName = computed(() => {
-  track();
-  return c.getUser(c.getUserId()!)?.displayName ?? c.getUserId()!;
-});
-const myAvatar = computed(() => {
-  track();
-  return c.getUser(c.getUserId()!)?.avatarUrl ?? null;
-});
+const myName = computed(() => myProfile.value.displayname || c.getUserId()!);
+const myAvatar = computed(() => myProfile.value.avatar_url ?? null);
 
 interface Entry {
   room: Room;

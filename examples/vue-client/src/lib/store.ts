@@ -44,8 +44,16 @@ export function isAgent(userId: string): boolean {
   return agents.value.some((a) => a.user_id === userId);
 }
 
+/** The signed-in user's own profile (the SDK only knows it from shared rooms). */
+export const myProfile = ref<{ displayname?: string; avatar_url?: string }>({});
+
+export async function loadMyProfile(): Promise<void> {
+  const c = me();
+  myProfile.value = await c.getProfileInfo(c.getUserId()!);
+}
+
 export async function loadExtras(): Promise<void> {
-  const [agentList, info] = await Promise.allSettled([listAgents(), admin.server()]);
+  const [agentList, info] = await Promise.allSettled([listAgents(), admin.server(), loadMyProfile()]);
   if (agentList.status === "fulfilled") agents.value = agentList.value;
   if (info.status === "fulfilled") adminInfo.value = info.value;
 }

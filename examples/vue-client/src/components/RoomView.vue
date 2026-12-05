@@ -103,7 +103,8 @@ async function loadOlder(): Promise<void> {
   if (loadingOlder.value || atStart.value) return;
   const timeline = props.room.getLiveTimeline();
   if (!timeline.getPaginationToken(Direction.Backward)) {
-    atStart.value = true;
+    // Before the join completes there is no token yet; don't give up for good.
+    if (props.room.getMyMembership() === "join") atStart.value = true;
     return;
   }
   loadingOlder.value = true;
@@ -130,6 +131,7 @@ watch(
       scrollToBottom();
     }
     markRead();
+    void fillScreen();
   },
 );
 
@@ -159,9 +161,28 @@ onMounted(async () => {
   scrollToBottom();
   markRead();
   document.addEventListener("visibilitychange", markRead);
-  // A fresh room may not fill the screen yet: pull in some history.
-  if (scroller.value && scroller.value.scrollHeight <= scroller.value.clientHeight) void loadOlder();
+  void fillScreen();
 });
+
+// A fresh room may not fill the screen yet: pull in some history.
+async function fillScreen(): Promise<void> {
+  await nextTick();
+  const el = scroller.value;
+  if (el && el.scrollHeight <= el.clientHeight) await loadOlder();
+}
+
+// Joining (e.g. accepting an invite to a room on another server) brings a timeline
+// and a pagination token with it: start looking for older history again.
+watch(
+  () => {
+    track();
+    return props.room.getMyMembership();
+  },
+  () => {
+    atStart.value = false;
+    void fillScreen();
+  },
+);
 onUnmounted(() => document.removeEventListener("visibilitychange", markRead));
 </script>
 

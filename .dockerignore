@@ -4,3 +4,5 @@
 **/node_modules
 *.db
 media_store
+**/dist
+*.log
