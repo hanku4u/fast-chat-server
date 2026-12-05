@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from fast_chat_server.storage.models import Event
 from fast_chat_server.testing.harness import MatrixTestError, TestHomeserver
 
 
@@ -106,3 +107,40 @@ async def test_publishing_to_the_directory_needs_power(hs: TestHomeserver) -> No
     # A server admin needn't be in the room.
     await admin.put(f"/v3/directory/list/room/{room}", {"visibility": "private"})
     assert await visibility() == "private"
+
+
+@pytest.mark.parametrize(
+    "hidden", [{"rejected_reason": "auth"}, {"soft_failed": True}, {"outlier": True}]
+)
+async def test_event_and_context_hide_invisible_events(
+    hs: TestHomeserver, hidden: dict[str, Any]
+) -> None:
+    """#14: /event and /context don't return rejected, soft-failed or outlier events."""
+    alice = await hs.login("alice")
+    room = await alice.create_room()
+    event_id = await alice.send(room, "hidden")
+    await alice.send(room, "after")
+    async with hs.server.transaction() as session:
+        row = await session.get(Event, event_id)
+        assert row is not None
+        for key, value in hidden.items():
+            setattr(row, key, value)
+
+    for path in (f"/v3/rooms/{room}/event/{event_id}", f"/v3/rooms/{room}/context/{event_id}"):
+        with pytest.raises(MatrixTestError) as err:
+            await alice.get(path)
+        assert err.value.status == 404
+
+
+async def test_context_returns_state_at_the_event(hs: TestHomeserver) -> None:
+    """#14: /context's state is the state at the returned events, not current state."""
+    alice = await hs.login("alice")
+    room = await alice.create_room()
+    await alice.put(f"/v3/rooms/{room}/state/m.room.topic", {"topic": "before"})
+    event_id = await alice.send(room, "in the middle")
+    await alice.put(f"/v3/rooms/{room}/state/m.room.topic", {"topic": "later"})
+
+    result = await alice.get(f"/v3/rooms/{room}/context/{event_id}", params={"limit": 0})
+    assert result["event"]["event_id"] == event_id
+    topics = [e["content"]["topic"] for e in result["state"] if e["type"] == "m.room.topic"]
+    assert topics == ["before"]

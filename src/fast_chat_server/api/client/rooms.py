@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 
 from fast_chat_server.api.deps import Auth, Body, Server, require_self
 from fast_chat_server.errors import ErrCode, MatrixError
-from fast_chat_server.services.events import TxnKey
+from fast_chat_server.services.events import TxnKey, visible_event
 from fast_chat_server.services.serialize import EventSerializer
 from fast_chat_server.storage.models import CurrentStateEvent, Event, Room
 
@@ -290,7 +290,9 @@ async def get_event(server: Server, requester: Auth, room_id: str, event_id: str
         cap = await server.sync.visibility_cap(session, room_id, requester.user_id)
         row = (
             await session.execute(
-                select(Event).where(Event.event_id == event_id, Event.room_id == room_id)
+                select(Event).where(
+                    Event.event_id == event_id, Event.room_id == room_id, visible_event()
+                )
             )
         ).scalar_one_or_none()
         if row is None or (cap is not None and row.stream_ordering > cap):

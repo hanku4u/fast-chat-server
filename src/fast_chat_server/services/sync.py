@@ -521,7 +521,9 @@ class SyncService:
             cap = await self.visibility_cap(session, room_id, requester.user_id)
             target = (
                 await session.execute(
-                    select(Event).where(Event.event_id == event_id, Event.room_id == room_id)
+                    select(Event).where(
+                        Event.event_id == event_id, Event.room_id == room_id, visible_event()
+                    )
                 )
             ).scalar_one_or_none()
             if target is None or (cap is not None and target.stream_ordering > cap):
@@ -549,15 +551,18 @@ class SyncService:
                     )
                 ).scalars()
             )
-            state_rows = list(
-                (
-                    await session.execute(
-                        select(Event)
-                        .join(CurrentStateEvent, CurrentStateEvent.event_id == Event.event_id)
-                        .where(CurrentStateEvent.room_id == room_id)
-                    )
-                ).scalars()
-            )
+            # The state at the last event returned (current state if it's unknown).
+            last = after[-1] if after else target
+            state_ids = await self.server.state.after(session, last.event_id)
+            if state_ids is not None:
+                state_query = select(Event).where(Event.event_id.in_(list(state_ids.values())))
+            else:
+                state_query = (
+                    select(Event)
+                    .join(CurrentStateEvent, CurrentStateEvent.event_id == Event.event_id)
+                    .where(CurrentStateEvent.room_id == room_id)
+                )
+            state_rows = list((await session.execute(state_query)).scalars())
             kwargs: dict[str, Any] = {
                 "user_id": requester.user_id,
                 "device_id": requester.device_id,
