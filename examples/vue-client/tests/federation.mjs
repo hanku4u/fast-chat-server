@@ -36,7 +36,7 @@ export async function federation(s, { eng, sales }) {
   await carol.locator("article", { hasText: "Hello from sales.localhost!" }).getByRole("button", { name: /🎉/ }).waitFor({ timeout: 30000 });
 
   // Carol adds her server's helpdesk agent; it answers alice, who is on eng.
-  await carol.getByRole("button", { name: /Details/ }).click();
+  await carol.getByRole("button", { name: "Members" }).click();
   await carol.locator(".add-agents button", { hasText: "Helpdesk" }).click();
   await alice.getByText(/Helpdesk joined/).waitFor({ timeout: 30000 });
   await aliceComposer.fill("!help what time is it?");

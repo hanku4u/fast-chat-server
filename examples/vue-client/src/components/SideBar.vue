@@ -1,9 +1,26 @@
 <script setup lang="ts">
 import type { Room } from "matrix-js-sdk";
 import { computed, ref } from "vue";
+import ContextMenu, { type MenuItem } from "./ContextMenu.vue";
 import UserAvatar from "./UserAvatar.vue";
-import { adminInfo, agents, myProfile, currentRoomId, dialog, directChat, isDirect, notify, openRoom, view } from "../lib/store";
+import {
+  adminInfo,
+  agents,
+  canInvite,
+  currentRoomId,
+  dialog,
+  directChat,
+  isDirect,
+  leaveRoom,
+  markRead,
+  myProfile,
+  notify,
+  openRoom,
+  openRoomDialog,
+  view,
+} from "../lib/store";
 import { config, errorText, logout, me, serverOf, track } from "../lib/session";
+import { cycleTheme, themeChoice, themeIcon, themeLabel } from "../lib/theme";
 import { lastActivity, unreadCount } from "../lib/timeline";
 
 const c = me();
@@ -68,31 +85,70 @@ async function chatWithAgent(userId: string): Promise<void> {
     notify(`Couldn't start the chat: ${errorText(e)}`, true);
   }
 }
+
+// --- the room menu (right-click, or the ⋯ button) ------------------------------------
+const menu = ref<{ x: number; y: number; items: MenuItem[] } | null>(null);
+
+function roomMenu(e: Entry, direct: boolean): MenuItem[] {
+  const room = e.room;
+  const items: MenuItem[] = [];
+  if (e.unread) items.push({ label: "Mark as read", icon: "✓", action: () => markRead(room) });
+  if (canInvite(room)) items.push({ label: "Invite people", icon: "＋", action: () => openRoomDialog("invite", room.roomId) });
+  if (!direct) items.push({ label: "Room settings", icon: "⚙", action: () => openRoomDialog("settings", room.roomId) });
+  const address = room.getCanonicalAlias();
+  items.push({
+    label: address ? "Copy room address" : "Copy room ID",
+    icon: "⧉",
+    action: () =>
+      navigator.clipboard.writeText(address ?? room.roomId).then(
+        () => notify("Copied"),
+        () => notify("Couldn't copy", true),
+      ),
+  });
+  items.push({ label: direct ? "Leave conversation" : "Leave room", icon: "⇥", danger: true, separator: true, action: () => void leaveRoom(room) });
+  if (adminInfo.value && !direct) {
+    items.push({ label: "Delete room", icon: "🗑", danger: true, action: () => openRoomDialog("settings", room.roomId, "danger") });
+  }
+  return items;
+}
+
+function openMenu(event: MouseEvent, e: Entry, direct = false): void {
+  const target = event.currentTarget as HTMLElement;
+  // From a button: under it. From a right-click: at the pointer.
+  const at = event.type === "contextmenu" ? { x: event.clientX, y: event.clientY } : (() => {
+    const r = target.getBoundingClientRect();
+    return { x: r.left, y: r.bottom + 4 };
+  })();
+  menu.value = { ...at, items: roomMenu(e, direct) };
+}
 </script>
 
 <template>
   <aside class="sidebar">
-    <div class="brand row">
-      <span class="logo">💬</span>
+    <header class="brand">
       <div class="brand-text">
         <div class="title">{{ config.brand }}</div>
-        <div class="server">{{ serverOf(c.getUserId()!) }}</div>
+        <div v-if="config.brand !== serverOf(c.getUserId()!)" class="server">{{ serverOf(c.getUserId()!) }}</div>
       </div>
-    </div>
+    </header>
 
-    <div class="actions row">
-      <input v-model="filter" placeholder="Filter rooms" aria-label="Filter rooms" />
-      <button class="icon light" title="Start a chat" @click="dialog = 'dm'">✎</button>
-      <button class="icon light" title="Create a room" @click="dialog = 'create'">＋</button>
+    <div class="search">
+      <input v-model="filter" placeholder="Find a room" aria-label="Filter rooms" />
     </div>
-    <button class="explore" @click="dialog = 'explore'">🔭 Explore public rooms</button>
 
     <nav class="lists">
+      <a href="#" class="item nav" @click.prevent="dialog = 'explore'">
+        <span class="glyph">🧭</span><span class="name">Explore rooms</span>
+      </a>
+      <a v-if="adminInfo" href="#" class="item nav" :class="{ active: view === 'admin' }" @click.prevent="view = 'admin'">
+        <span class="glyph">🛡</span><span class="name">Server admin</span>
+      </a>
+
       <template v-if="lists.invites.length">
-        <h3>Invites</h3>
+        <h3><span>Invites</span></h3>
         <div v-for="e in lists.invites" :key="e.room.roomId" class="invite">
-          <div class="name">{{ e.room.name }}</div>
-          <div class="small">from {{ inviter(e.room) }}<span v-if="e.remote" class="badge">remote</span></div>
+          <div class="invite-name">{{ e.room.name }}</div>
+          <div class="small">from {{ inviter(e.room) }} <span v-if="e.remote" class="badge">remote</span></div>
           <div class="row">
             <button class="primary" @click="accept(e.room)">Accept</button>
             <button @click="decline(e.room)">Decline</button>
@@ -100,102 +156,126 @@ async function chatWithAgent(userId: string): Promise<void> {
         </div>
       </template>
 
-      <h3>Rooms</h3>
-      <p v-if="!lists.rooms.length" class="none">No rooms yet.</p>
-      <a
-        v-for="e in lists.rooms"
-        :key="e.room.roomId"
-        href="#"
-        class="room"
-        :class="{ active: e.room.roomId === currentRoomId && view === 'chat', unread: e.unread }"
-        @click.prevent="openRoom(e.room.roomId)"
-      >
-        <UserAvatar :name="e.room.name" :mxc="e.room.getMxcAvatarUrl()" :size="24" />
-        <span class="name">{{ e.room.name }}</span>
-        <span v-if="e.remote" class="fed" title="Hosted on another server">⇄</span>
-        <span v-if="e.unread" class="count">{{ e.unread }}</span>
-      </a>
+      <h3>
+        <span>Rooms</span>
+        <button class="icon add" aria-label="Create a room" title="Create a room" @click="dialog = 'create'">＋</button>
+      </h3>
+      <p v-if="!lists.rooms.length" class="none">No rooms yet. Create one, or explore public rooms.</p>
+      <div v-for="e in lists.rooms" :key="e.room.roomId" class="entry" @contextmenu.prevent="openMenu($event, e)">
+        <a
+          href="#"
+          class="item"
+          :class="{ active: e.room.roomId === currentRoomId && view === 'chat', unread: e.unread }"
+          @click.prevent="openRoom(e.room.roomId)"
+        >
+          <UserAvatar v-if="e.room.getMxcAvatarUrl()" :name="e.room.name" :mxc="e.room.getMxcAvatarUrl()" :size="20" />
+          <span v-else class="glyph hash">#</span>
+          <span class="name">{{ e.room.name }}</span>
+          <span v-if="e.remote" class="fed" title="Hosted on another server">⇄</span>
+          <span v-if="e.unread" class="count">{{ e.unread }}</span>
+        </a>
+        <button class="icon more" :aria-label="`Options for ${e.room.name}`" title="Room options" @click.stop="openMenu($event, e)">⋯</button>
+      </div>
 
-      <h3>Direct messages</h3>
+      <h3>
+        <span>Direct messages</span>
+        <button class="icon add" aria-label="Start a chat" title="Start a chat" @click="dialog = 'dm'">＋</button>
+      </h3>
       <p v-if="!lists.direct.length" class="none">No direct chats yet.</p>
-      <a
-        v-for="e in lists.direct"
-        :key="e.room.roomId"
-        href="#"
-        class="room"
-        :class="{ active: e.room.roomId === currentRoomId && view === 'chat', unread: e.unread }"
-        @click.prevent="openRoom(e.room.roomId)"
-      >
-        <UserAvatar :name="e.room.name" :mxc="e.room.getAvatarFallbackMember()?.getMxcAvatarUrl()" :size="24" />
-        <span class="name">{{ e.room.name }}</span>
-        <span v-if="e.unread" class="count">{{ e.unread }}</span>
-      </a>
+      <div v-for="e in lists.direct" :key="e.room.roomId" class="entry" @contextmenu.prevent="openMenu($event, e, true)">
+        <a
+          href="#"
+          class="item"
+          :class="{ active: e.room.roomId === currentRoomId && view === 'chat', unread: e.unread }"
+          @click.prevent="openRoom(e.room.roomId)"
+        >
+          <UserAvatar :name="e.room.name" :mxc="e.room.getAvatarFallbackMember()?.getMxcAvatarUrl()" :size="28" />
+          <span class="name">{{ e.room.name }}</span>
+          <span v-if="e.unread" class="count">{{ e.unread }}</span>
+        </a>
+        <button class="icon more" :aria-label="`Options for ${e.room.name}`" title="Options" @click.stop="openMenu($event, e, true)">⋯</button>
+      </div>
 
       <template v-if="agents.length">
-        <h3>Agents</h3>
+        <h3><span>Agents</span></h3>
         <a
           v-for="a in agents"
           :key="a.user_id"
           href="#"
-          class="room"
+          class="item"
           :title="a.description"
           @click.prevent="chatWithAgent(a.user_id)"
         >
-          <UserAvatar :name="a.display_name" :mxc="a.avatar_url" :size="24" agent />
+          <UserAvatar :name="a.display_name" :mxc="a.avatar_url" :size="28" agent />
           <span class="name">{{ a.display_name }}</span>
           <span class="badge agent">agent</span>
         </a>
       </template>
     </nav>
 
-    <a v-if="adminInfo" href="#" class="admin" :class="{ active: view === 'admin' }" @click.prevent="view = 'admin'">
-      🛡 Server admin
-    </a>
-    <div class="me row">
-      <button class="icon light me-button" title="Profile and sessions" @click="dialog = 'profile'">
-        <UserAvatar :name="myName" :mxc="myAvatar" :size="28" />
+    <div class="me">
+      <button class="me-button" title="Profile and sessions" @click="dialog = 'profile'">
+        <UserAvatar :name="myName" :mxc="myAvatar" :size="32" />
         <span class="me-text">
           <span class="me-name">{{ myName }}</span>
           <span class="me-id">{{ c.getUserId() }}</span>
         </span>
       </button>
-      <button class="icon light" title="Sign out" @click="logout()">⏻</button>
+      <button class="icon" :title="`${themeLabel(themeChoice)} (click to change)`" :aria-label="themeLabel(themeChoice)" @click="cycleTheme">
+        {{ themeIcon(themeChoice) }}
+      </button>
+      <button class="icon" title="Sign out" aria-label="Sign out" @click="logout()">⏻</button>
     </div>
+    <ContextMenu v-if="menu" :x="menu.x" :y="menu.y" :items="menu.items" @close="menu = null" />
   </aside>
 </template>
 
 <style scoped>
 .sidebar { background: var(--sidebar); color: var(--sidebar-text); display: flex; flex-direction: column; min-height: 0; }
-.brand { padding: 0.9rem 1rem 0.5rem; }
-.logo { font-size: 1.4rem; }
-.title { color: #fff; font-weight: 600; }
-.server { font-size: 0.78rem; opacity: 0.7; }
-.actions { padding: 0.25rem 0.75rem; }
-.actions input { flex: 1; min-width: 0; background: #2a3040; border-color: #3a4152; color: #fff; padding: 0.3rem 0.5rem; }
-.icon.light { color: var(--sidebar-text); }
-.icon.light:hover { background: var(--sidebar-active); color: #fff; }
-.explore { margin: 0.4rem 0.75rem; background: #2a3040; border-color: #3a4152; color: var(--sidebar-text); text-align: left; }
-.explore:hover { background: var(--sidebar-active) !important; color: #fff; }
-.lists { flex: 1; overflow-y: auto; padding: 0 0.5rem 1rem; }
-h3 { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; margin: 1rem 0.5rem 0.3rem; opacity: 0.6; }
-.none { font-size: 0.8rem; opacity: 0.5; margin: 0.25rem 0.5rem; }
-.room { display: flex; align-items: center; gap: 0.55rem; padding: 0.35rem 0.5rem; border-radius: 6px; color: inherit; text-decoration: none; }
-.room:hover { background: #2a3040; }
-.room.active { background: var(--sidebar-active); color: #fff; }
-.room.unread .name { color: #fff; font-weight: 600; }
+.brand { height: 48px; display: flex; align-items: center; padding: 0 1rem; box-shadow: 0 1px 0 rgba(0, 0, 0, 0.2); flex-shrink: 0; }
+.brand-text { min-width: 0; }
+.title { color: var(--sidebar-strong); font-weight: 700; font-size: 0.95rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.server { font-size: 0.72rem; }
+.search { padding: 0.6rem 0.6rem 0.2rem; }
+.search input { width: 100%; padding: 0.3rem 0.5rem; font-size: 0.85rem; background: var(--bg); }
+.lists { flex: 1; overflow-y: auto; padding: 0.4rem 0.5rem 1rem; }
+h3 {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.02em;
+  color: var(--sidebar-text); margin: 1.1rem 0.25rem 0.25rem 0.5rem;
+}
+h3:hover { color: var(--sidebar-strong); }
+.add { font-size: 1rem; padding: 0 0.25rem; color: var(--sidebar-text); }
+.none { font-size: 0.8rem; margin: 0.25rem 0.5rem; opacity: 0.8; }
+.entry { position: relative; }
+.item {
+  display: flex; align-items: center; gap: 0.55rem; padding: 0.35rem 0.5rem; margin: 1px 0;
+  border-radius: 4px; color: var(--sidebar-text); text-decoration: none; position: relative;
+}
+.entry .item { padding-right: 2rem; }
+.item:hover { background: var(--sidebar-hover); color: var(--text); }
+.item.active { background: var(--sidebar-active); color: var(--sidebar-strong); }
+.item.unread { color: var(--sidebar-strong); font-weight: 600; }
+.item.unread::before { content: ""; position: absolute; left: -0.5rem; width: 4px; height: 8px; border-radius: 0 4px 4px 0; background: var(--sidebar-strong); }
+.item.nav { font-weight: 500; }
+.glyph { width: 20px; text-align: center; flex-shrink: 0; }
+.hash { font-size: 1.2rem; font-weight: 400; opacity: 0.7; }
 .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.count { background: var(--accent); color: #fff; font-size: 0.72rem; border-radius: 999px; padding: 0 0.45rem; }
+.count { background: var(--danger); color: #fff; font-size: 0.7rem; font-weight: 700; border-radius: 999px; padding: 0 0.4rem; min-width: 1rem; text-align: center; }
 .fed { font-size: 0.8rem; opacity: 0.7; }
-.invite { background: #2a3040; border-radius: 8px; padding: 0.5rem 0.6rem; margin: 0.3rem 0; }
-.invite .name { color: #fff; font-weight: 600; }
-.invite .row { margin-top: 0.4rem; }
-.invite button { padding: 0.2rem 0.6rem; }
-.admin { display: block; margin: 0 0.5rem 0.25rem; padding: 0.4rem 0.5rem; border-radius: 6px; color: inherit; text-decoration: none; }
-.admin:hover, .admin.active { background: var(--sidebar-active); color: #fff; }
-.me { border-top: 1px solid #2f3546; padding: 0.5rem; }
-.me-button { flex: 1; display: flex; align-items: center; gap: 0.5rem; text-align: left; min-width: 0; }
+.more { position: absolute; right: 0.25rem; top: 50%; transform: translateY(-50%); display: none; color: var(--sidebar-text); }
+.entry:hover .more, .more:focus-visible { display: block; }
+.entry:hover .count { display: none; }
+.invite { background: var(--sidebar-hover); border-radius: 6px; padding: 0.55rem 0.6rem; margin: 0.3rem 0; }
+.invite-name { color: var(--sidebar-strong); font-weight: 600; }
+.invite .row { margin-top: 0.45rem; }
+.invite button { padding: 0.25rem 0.7rem; }
+.badge { margin-left: 0.2rem; }
+.me { display: flex; align-items: center; gap: 0.15rem; background: var(--user-panel); padding: 0.4rem 0.5rem; }
+.me-button { flex: 1; display: flex; align-items: center; gap: 0.55rem; text-align: left; min-width: 0; background: none; padding: 0.2rem 0.3rem; }
+.me-button:hover:not(:disabled) { background: var(--sidebar-hover); }
 .me-text { display: flex; flex-direction: column; min-width: 0; }
-.me-name { color: #fff; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.me-id { font-size: 0.72rem; opacity: 0.7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.badge { margin-left: 0.3rem; }
+.me-name { color: var(--sidebar-strong); font-weight: 600; font-size: 0.85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.me-id { font-size: 0.72rem; color: var(--sidebar-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.me .icon { font-size: 1rem; padding: 0.4rem; }
 </style>

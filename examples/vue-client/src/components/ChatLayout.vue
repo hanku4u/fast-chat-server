@@ -1,13 +1,23 @@
 <script setup lang="ts">
 import CreateRoomDialog from "./CreateRoomDialog.vue";
 import ExploreDialog from "./ExploreDialog.vue";
+import InviteDialog from "./InviteDialog.vue";
 import ProfileDialog from "./ProfileDialog.vue";
 import RoomInfo from "./RoomInfo.vue";
+import RoomSettingsDialog from "./RoomSettingsDialog.vue";
 import RoomView from "./RoomView.vue";
 import SideBar from "./SideBar.vue";
 import StartChatDialog from "./StartChatDialog.vue";
 import ThreadPanel from "./ThreadPanel.vue";
-import { currentRoom, dialog, panel } from "../lib/store";
+import { computed } from "vue";
+import { me, track } from "../lib/session";
+import { currentRoom, dialog, dialogRoomId, panel } from "../lib/store";
+
+// The room the invite and settings dialogs act on; they close if it goes away.
+const dialogRoom = computed(() => {
+  track();
+  return dialogRoomId.value ? (me().getRoom(dialogRoomId.value) ?? null) : null;
+});
 </script>
 
 <template>
@@ -30,11 +40,17 @@ import { currentRoom, dialog, panel } from "../lib/store";
   <ExploreDialog v-if="dialog === 'explore'" @close="dialog = null" />
   <StartChatDialog v-if="dialog === 'dm'" @close="dialog = null" />
   <ProfileDialog v-if="dialog === 'profile'" @close="dialog = null" />
+  <InviteDialog v-if="dialog === 'invite' && dialogRoom" :key="`invite-${dialogRoom.roomId}`" :room="dialogRoom" @close="dialog = null" />
+  <RoomSettingsDialog v-if="dialog === 'settings' && dialogRoom" :key="`settings-${dialogRoom.roomId}`" :room="dialogRoom" @close="dialog = null" />
 </template>
 
 <style scoped>
-.layout { display: grid; grid-template-columns: 17rem 1fr; height: 100vh; }
-.layout.with-panel { grid-template-columns: 17rem 1fr 22rem; }
-.empty { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 2rem; text-align: center; }
+.layout { display: grid; grid-template-columns: 15rem 1fr; height: 100vh; }
+.layout.with-panel { grid-template-columns: 15rem 1fr 16.5rem; }
+.layout.with-panel:has(.thread-panel) { grid-template-columns: 15rem 1fr 24rem; }
+.empty { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 2rem; text-align: center; background: var(--panel); }
+@media (max-width: 60rem) {
+  .layout.with-panel { grid-template-columns: 13rem 1fr 15rem; }
+}
 .center { justify-content: center; }
 </style>

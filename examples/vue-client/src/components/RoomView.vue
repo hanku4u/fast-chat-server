@@ -5,7 +5,7 @@ import MessageComposer from "./MessageComposer.vue";
 import MessageView from "./MessageView.vue";
 import { COMPOSER, createComposerTarget } from "./composer";
 import { errorText, me, serverOf, track } from "../lib/session";
-import { isAgent, notify, panel } from "../lib/store";
+import { canInvite, isAgent, isDirect, notify, openRoomDialog, panel } from "../lib/store";
 import { buildTimeline, type TimelineItem } from "../lib/timeline";
 
 const props = defineProps<{ room: Room }>();
@@ -65,6 +65,14 @@ const topic = computed(() => {
 const memberCount = computed(() => {
   track();
   return props.room.getJoinedMembers().length;
+});
+const direct = computed(() => {
+  track();
+  return isDirect(props.room);
+});
+const mayInvite = computed(() => {
+  track();
+  return canInvite(props.room);
 });
 const servers = computed(() => {
   track();
@@ -188,17 +196,31 @@ onUnmounted(() => document.removeEventListener("visibilitychange", markRead));
 
 <template>
   <section class="room">
-    <header class="room-header row">
-      <div class="titles">
-        <h2>{{ room.name }}</h2>
-        <div class="small muted sub">
-          <span>{{ memberCount }} {{ memberCount === 1 ? "member" : "members" }}</span>
-          <span v-if="servers.length > 1" class="badge" :title="servers.join(', ')">⇄ {{ servers.length }} servers</span>
-          <span v-if="topic" class="topic">· {{ topic }}</span>
-        </div>
-      </div>
+    <header class="room-header">
+      <span class="kind" aria-hidden="true">{{ direct ? "@" : "#" }}</span>
+      <h2>{{ room.name }}</h2>
+      <span v-if="servers.length > 1" class="badge" :title="servers.join(', ')">⇄ {{ servers.length }} servers</span>
+      <template v-if="topic">
+        <span class="divider" aria-hidden="true" />
+        <span class="topic" :title="topic">{{ topic }}</span>
+      </template>
       <span class="spacer" />
-      <button class="icon" :class="{ on: panel === 'info' }" title="Room details" @click="panel = panel === 'info' ? 'none' : 'info'">ⓘ Details</button>
+      <button v-if="mayInvite" class="icon tool" title="Invite people" aria-label="Invite people" @click="openRoomDialog('invite', room.roomId)">
+        <span class="tool-glyph">👤＋</span>
+      </button>
+      <button
+        class="icon tool"
+        :class="{ on: panel === 'info' }"
+        :title="panel === 'info' ? 'Hide members' : 'Show members'"
+        aria-label="Members"
+        :aria-pressed="panel === 'info'"
+        @click="panel = panel === 'info' ? 'none' : 'info'"
+      >
+        <span class="tool-glyph">👥</span><span class="tool-count">{{ memberCount }}</span>
+      </button>
+      <button v-if="!direct" class="icon tool" title="Room settings" aria-label="Room settings" @click="openRoomDialog('settings', room.roomId)">
+        <span class="tool-glyph">⚙</span>
+      </button>
     </header>
 
     <div ref="scroller" class="timeline" @scroll.passive="onScroll">
@@ -221,17 +243,21 @@ onUnmounted(() => document.removeEventListener("visibilitychange", markRead));
 
 <style scoped>
 .room { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--panel); }
-.room-header { padding: 0.7rem 1.25rem; border-bottom: 1px solid var(--border); }
-.titles { min-width: 0; }
-h2 { margin: 0; font-size: 1.1rem; }
-.sub { display: flex; gap: 0.4rem; align-items: center; white-space: nowrap; overflow: hidden; }
-.topic { overflow: hidden; text-overflow: ellipsis; }
-.icon.on { background: var(--accent-soft); color: var(--accent); }
+.room-header {
+  height: 48px; flex-shrink: 0; display: flex; align-items: center; gap: 0.5rem; padding: 0 0.75rem 0 1rem;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.2); z-index: 1; white-space: nowrap; min-width: 0;
+}
+.kind { font-size: 1.4rem; color: var(--muted); }
+h2 { margin: 0; font-size: 1rem; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; max-width: 40%; }
+.divider { width: 1px; height: 24px; background: var(--border-strong); margin: 0 0.35rem; flex-shrink: 0; }
+.topic { color: var(--muted); font-size: 0.88rem; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.tool { display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.35rem 0.45rem; font-size: 1rem; }
+.tool-count { font-size: 0.78rem; font-weight: 600; }
 .timeline { flex: 1; overflow-y: auto; padding-bottom: 0.5rem; }
 .history-edge { text-align: center; padding: 0.75rem; }
-.date { display: flex; align-items: center; margin: 0.75rem 1.25rem; color: var(--muted); font-size: 0.78rem; font-weight: 600; }
+.date { display: flex; align-items: center; margin: 1rem 1rem 0.5rem; color: var(--muted); font-size: 0.75rem; font-weight: 600; }
 .date::before, .date::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
-.date span { padding: 0 0.75rem; }
-.state { padding: 0.15rem 1.25rem 0.15rem 4.4rem; }
-.typing { height: 1.3rem; padding: 0 1.25rem; }
+.date span { padding: 0 0.6rem; }
+.state { padding: 0.15rem 1rem 0.15rem 4.5rem; }
+.typing { height: 1.4rem; padding: 0.1rem 1rem 0; font-weight: 500; }
 </style>

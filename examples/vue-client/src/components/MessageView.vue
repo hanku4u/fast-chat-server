@@ -128,7 +128,7 @@ function readerName(userId: string): string {
     :class="{ continuation, pending: item.pending, notice: item.msgtype === 'm.notice', agent: fromAgent, mine }"
   >
     <div class="gutter">
-      <UserAvatar v-if="!continuation" :name="senderName" :mxc="senderAvatar" :size="34" :agent="fromAgent" />
+      <UserAvatar v-if="!continuation" :name="senderName" :mxc="senderAvatar" :size="40" :agent="fromAgent" />
       <span v-else class="hover-time">{{ time }}</span>
     </div>
     <div class="main">
@@ -215,38 +215,40 @@ function readerName(userId: string): string {
 </template>
 
 <style scoped>
-.message { position: relative; display: flex; gap: 0.7rem; padding: 0.35rem 1.25rem; }
-.message:hover { background: #f7f8fa; }
-.message.continuation { padding-top: 0.05rem; padding-bottom: 0.1rem; }
+.message { position: relative; display: flex; gap: 1rem; padding: 0.2rem 1rem 0.2rem 1rem; margin-top: 1rem; }
+.message:hover { background: var(--hover); }
+.message.continuation { margin-top: 0; padding-top: 0.05rem; padding-bottom: 0.05rem; }
 .message.pending { opacity: 0.55; }
-.gutter { width: 34px; flex-shrink: 0; display: flex; justify-content: center; }
-.hover-time { visibility: hidden; font-size: 0.7rem; color: var(--muted); padding-top: 0.2rem; }
+.gutter { width: 40px; flex-shrink: 0; display: flex; justify-content: center; }
+.hover-time { visibility: hidden; font-size: 0.68rem; color: var(--muted); padding-top: 0.25rem; white-space: nowrap; }
 .message:hover .hover-time { visibility: visible; }
 .main { flex: 1; min-width: 0; }
-.sender { font-weight: 600; }
+.sender { font-weight: 600; color: var(--strong); }
 .agent .sender { color: var(--agent); }
 .time { color: var(--muted); font-size: 0.75rem; }
-.body { margin: 0.1rem 0 0; white-space: pre-wrap; word-wrap: break-word; line-height: 1.45; }
-.notice .body { color: #4b5563; }
-.agent.notice .body { background: var(--agent-soft); border-radius: 6px; padding: 0.4rem 0.6rem; display: inline-block; }
+.body { margin: 0.1rem 0 0; white-space: pre-wrap; word-wrap: break-word; line-height: 1.375; }
+.notice .body { color: var(--muted); }
+.agent.notice .body { background: var(--agent-soft); color: var(--text); border-radius: 6px; padding: 0.4rem 0.6rem; display: inline-block; }
 .emote { font-style: italic; }
 .deleted { color: var(--muted); font-style: italic; }
-.edited { color: var(--muted); font-size: 0.75rem; margin-left: 0.3rem; }
-.mention { background: var(--accent-soft); color: var(--accent); border-radius: 4px; padding: 0 0.2rem; }
-.mention.me { background: #fff1c2; color: #8a5a00; }
-.quote { display: block; border-left: 3px solid #c8cfdc; padding: 0.1rem 0.5rem; margin: 0.15rem 0; color: var(--muted); text-decoration: none; font-size: 0.88em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 36rem; }
+.edited { color: var(--muted); font-size: 0.7rem; margin-left: 0.3rem; }
+.mention { background: var(--accent-soft); color: var(--accent-text); border-radius: 3px; padding: 0 0.2rem; font-weight: 500; }
+.mention.me { background: var(--warn-soft); color: var(--warn); }
+.quote { display: block; border-left: 3px solid var(--quote-bar); padding: 0.1rem 0.5rem; margin: 0.15rem 0; color: var(--muted); text-decoration: none; font-size: 0.88em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 36rem; }
 .image img { max-width: min(24rem, 100%); max-height: 20rem; border-radius: 8px; margin-top: 0.25rem; cursor: zoom-in; display: block; }
-.placeholder { width: min(16rem, 100%); background: #eceff3; border-radius: 8px; margin-top: 0.25rem; }
-.file { margin-top: 0.25rem; display: inline-flex; gap: 0.4rem; align-items: center; }
-.reactions { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.3rem; }
-.reaction { padding: 0.05rem 0.45rem; border-radius: 999px; font-size: 0.85rem; }
-.reaction.mine { background: var(--accent-soft); border-color: #b9c9fb; }
-.reaction span { font-size: 0.75rem; color: var(--muted); }
-.thread-summary { margin-top: 0.3rem; font-size: 0.85rem; border-color: #d8deea; }
+.placeholder { width: min(16rem, 100%); background: var(--placeholder); border-radius: 8px; margin-top: 0.25rem; }
+.file { margin-top: 0.25rem; display: inline-flex; gap: 0.4rem; align-items: center; background: var(--panel-alt); border: 1px solid var(--border); border-radius: 6px; padding: 0.5rem 0.7rem; }
+.reactions { display: flex; flex-wrap: wrap; gap: 0.25rem; margin-top: 0.3rem; }
+.reaction { padding: 0.1rem 0.45rem; border-radius: 8px; font-size: 0.85rem; background: var(--panel-alt); border: 1px solid transparent; }
+.reaction:hover:not(:disabled) { border-color: var(--border-strong); background: var(--panel-alt); }
+.reaction.mine { background: var(--accent-soft); border-color: var(--accent); }
+.reaction span { font-size: 0.75rem; color: var(--muted); font-weight: 600; }
+.reaction.mine span { color: var(--accent-text); }
+.thread-summary { margin-top: 0.3rem; font-size: 0.85rem; background: var(--panel-alt); color: var(--accent-text); }
 .readers { display: flex; justify-content: flex-end; gap: 2px; align-items: center; margin-top: 0.1rem; }
 .failed { color: var(--danger); }
-.toolbar { position: absolute; right: 1rem; top: -0.9rem; display: none; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 0.1rem; box-shadow: 0 2px 6px rgba(0,0,0,0.08); }
+.toolbar { position: absolute; right: 1rem; top: -1rem; display: none; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 0.1rem; box-shadow: var(--shadow); z-index: 2; }
 .message:hover .toolbar, .toolbar:focus-within { display: flex; }
 .picker-wrap { position: relative; }
-.picker { position: absolute; right: 0; top: 1.9rem; display: flex; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 0.15rem; z-index: 5; box-shadow: 0 4px 12px rgba(0,0,0,0.12); }
+.picker { position: absolute; right: 0; top: 1.9rem; display: flex; background: var(--elevated); border: 1px solid var(--border); border-radius: 6px; padding: 0.15rem; z-index: 5; box-shadow: var(--shadow); }
 </style>

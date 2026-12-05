@@ -75,7 +75,7 @@ function pick(userId: string): void {
 <style scoped>
 .picker input { width: 100%; }
 ul { list-style: none; padding: 0; margin: 0.4rem 0 0; max-height: 16rem; overflow-y: auto; }
-.item { display: flex; gap: 0.6rem; align-items: center; width: 100%; text-align: left; border: none; padding: 0.4rem; }
-.item:hover { background: var(--accent-soft) !important; }
+.item { display: flex; gap: 0.6rem; align-items: center; width: 100%; text-align: left; border: none; padding: 0.4rem 0.5rem; background: none; }
+.item:hover:not(:disabled) { background: var(--hover); }
 .empty { padding: 0.5rem; }
 </style>

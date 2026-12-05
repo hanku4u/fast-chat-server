@@ -21,7 +21,7 @@ const replies = computed(() => (threadRootId.value ? (built.value.threads.get(th
 </script>
 
 <template>
-  <aside class="panel">
+  <aside class="panel thread-panel">
     <header class="row">
       <h3>Thread</h3>
       <span class="spacer" />
@@ -46,8 +46,8 @@ const replies = computed(() => (threadRootId.value ? (built.value.threads.get(th
 </template>
 
 <style scoped>
-.panel { border-left: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
-header { padding: 0.75rem 1rem; border-bottom: 1px solid var(--border); }
+.panel { background: var(--panel); border-left: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+header { height: 48px; flex-shrink: 0; padding: 0 0.75rem 0 1rem; box-shadow: 0 1px 0 rgba(0, 0, 0, 0.2); }
 h3 { margin: 0; font-size: 1rem; }
 .messages { flex: 1; overflow-y: auto; padding: 0.5rem 0; }
 .divider { margin: 0.5rem 1.25rem; border-bottom: 1px solid var(--border); padding-bottom: 0.25rem; }

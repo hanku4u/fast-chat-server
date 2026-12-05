@@ -17,10 +17,20 @@ federating servers and scripted agents.
   - Failed sends can be retried or discarded.
 - **Live state:** typing notices, read receipts, unread counts, back-pagination
   (including history from before you joined a room on another server).
-- **Room details:**
-  - Name, topic, the directory listing, which servers are in the room.
-  - Members with roles; change power levels, kick, ban and unban.
-  - Invite people, including users on other servers by Matrix ID. Add agents.
+- **Room header:** Invite people, show the member list, and room settings, one click each.
+- **Member list:** members grouped by role (admins, moderators, members, agents), with a
+  menu on each (right-click or ⋯): message, copy ID, change role, remove, ban. Pending
+  invites and bans, with cancel and unban.
+- **Invite dialog:** pick several people (users on other servers by Matrix ID) and agents,
+  then invite them together.
+- **Room settings:** overview (icon, name, topic, address, servers), privacy (invite only
+  or anyone on the server, the room directory), roles (who may send, invite, delete
+  others' messages, remove, ban, change settings), and a danger zone (leave; delete for
+  server admins, which uses the admin shutdown).
+- **Room menu** on each room in the sidebar (right-click or ⋯): mark as read, invite,
+  settings, copy the address, leave, delete.
+- **Themes:** dark (the default), light, or follow the system. Switch from the button
+  next to your name, or under Appearance in your profile.
 - **Agents** (`GET /_fcs/v1/agents`):
   - An *Agents* list for starting direct chats.
   - Agent badges and model names on messages.
@@ -54,7 +64,9 @@ Without `VITE_HOMESERVER_URL`, the client asks its own origin for `config.json`
 | `src/lib/timeline.ts` | Turns room events into view models. Reactions, edits, threads, replies and approval outcomes are aggregated here, because the server doesn't aggregate relations. |
 | `src/lib/media.ts` | Uploads, and authenticated downloads shown through `blob:` URLs |
 | `src/lib/fcs.ts` | The `/_fcs/v1` and `/_fcs/admin/v1` APIs |
-| `src/lib/store.ts` | App state: the open room, panels, dialogs, agents, toasts |
+| `src/lib/store.ts` | App state: the open room, panels, dialogs, agents, toasts; shared room actions (leave, delete, mark as read) |
+| `src/lib/theme.ts` | The theme choice, applied as `data-theme` on `<html>` |
+| `src/style.css` | Theme tokens (colours for dark and light) and base styles. Components use only these variables |
 | `src/components/` | The views. `admin/` holds the admin console. |
 
 The `MatrixClient` lives outside Vue's reactive state. Computeds call `track()`

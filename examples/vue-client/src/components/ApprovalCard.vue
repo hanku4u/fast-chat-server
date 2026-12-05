@@ -76,9 +76,9 @@ async function decide(key: string): Promise<void> {
 </template>
 
 <style scoped>
-.approval { border: 1px solid #e0d4ff; background: #faf7ff; border-radius: 8px; padding: 0.6rem 0.8rem; margin-top: 0.35rem; max-width: 34rem; }
-.approval.approved { border-color: #bfe5cf; background: #f4fbf7; }
-.approval.denied { border-color: #f3c9c9; background: #fdf6f6; }
+.approval { border-left: 4px solid var(--agent); background: var(--panel-alt); border-radius: 6px; padding: 0.7rem 0.9rem; margin-top: 0.35rem; max-width: 34rem; }
+.approval.approved { border-left-color: var(--ok); }
+.approval.denied { border-left-color: var(--danger); }
 .title { font-weight: 600; }
 .calls { margin: 0.4rem 0; padding-left: 1.1rem; }
 .actions { flex-wrap: wrap; }

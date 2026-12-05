@@ -100,7 +100,7 @@ async function unblock(r: AdminRoom): Promise<void> {
 <style scoped>
 .search { width: 24rem; margin-bottom: 0.75rem; }
 .actions { text-align: right; }
-.details td { background: #fafbfc; }
+.details td { background: var(--panel-alt); }
 .members { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; }
 h4 { margin: 0.5rem 0 0.25rem; }
 .more { margin-top: 0.75rem; }
