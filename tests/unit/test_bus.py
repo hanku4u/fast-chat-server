@@ -61,3 +61,16 @@ async def test_namespaces_are_isolated(bus: Bus) -> None:
         assert await other.cache.get("k") is None
     finally:
         await other.close()
+
+
+async def test_cache_pop_is_atomic(bus: Bus) -> None:
+    """#8: one-time values (login tokens, SSO state) can be taken only once."""
+    assert await bus.cache.pop("missing") is None
+    await bus.cache.set("once", b"v")
+    results = await asyncio.gather(*(bus.cache.pop("once") for _ in range(10)))
+    assert results.count(b"v") == 1
+    assert results.count(None) == 9
+    assert await bus.cache.get("once") is None
+    await bus.cache.set("expired", b"v", ttl_ms=1)
+    await asyncio.sleep(0.02)
+    assert await bus.cache.pop("expired") is None

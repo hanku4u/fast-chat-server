@@ -62,3 +62,13 @@ class MemoryCache:
 
     async def delete(self, key: str) -> None:
         self._data.pop(key, None)
+
+    async def pop(self, key: str) -> bytes | None:
+        # No await between the lookup and the removal, so this is atomic.
+        item = self._data.pop(key, None)
+        if item is None:
+            return None
+        value, expires = item
+        if expires is not None and expires <= time.monotonic():
+            return None
+        return value

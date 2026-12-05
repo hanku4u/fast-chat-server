@@ -38,6 +38,9 @@ async def sso_redirect(
     return RedirectResponse(await server.sso.start(redirectUrl), status_code=302)
 
 
+MAX_DEVICE_ID_LENGTH = 255
+
+
 @router.post("/v3/login")
 async def login(server: Server, body: Body) -> dict[str, Any]:
     login_type = body.get("type")
@@ -46,13 +49,28 @@ async def login(server: Server, body: Body) -> dict[str, Any]:
     token = body.get("token")
     if not isinstance(token, str):
         raise MatrixError(400, ErrCode.MISSING_PARAM, "token is required")
+    # Checked before the login token is used up.
+    device_id = body.get("device_id")
+    if device_id is not None and (
+        not isinstance(device_id, str) or not 0 < len(device_id) <= MAX_DEVICE_ID_LENGTH
+    ):
+        raise MatrixError(
+            400,
+            ErrCode.INVALID_PARAM,
+            f"device_id must be a string of 1 to {MAX_DEVICE_ID_LENGTH} characters",
+        )
+    display_name = body.get("initial_device_display_name")
+    if display_name is not None and not isinstance(display_name, str):
+        raise MatrixError(
+            400, ErrCode.INVALID_PARAM, "initial_device_display_name must be a string"
+        )
     user_id = await server.auth.consume_login_token(token)
     async with server.transaction() as session:
         result = await server.auth.issue_tokens(
             session,
             user_id,
-            device_id=body.get("device_id"),
-            device_display_name=body.get("initial_device_display_name"),
+            device_id=device_id,
+            device_display_name=display_name,
             want_refresh=bool(body.get("refresh_token")),
         )
     result["home_server"] = server.settings.server_name

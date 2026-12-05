@@ -65,3 +65,9 @@ class RedisCache:
 
     async def delete(self, key: str) -> None:
         await self._client.delete(self._prefix + key)
+
+    async def pop(self, key: str) -> bytes | None:
+        value: bytes | str | None = await self._client.getdel(self._prefix + key)
+        if value is None:
+            return None
+        return value.encode() if isinstance(value, str) else value

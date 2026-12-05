@@ -88,8 +88,9 @@ Allowed methods are `GET, POST, PUT, DELETE, OPTIONS`; allowed headers are
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
 | `auth.provider` | `"gitlab"` | `"gitlab"` | Only value |
-| `auth.sso_redirect_allowlist` | `list[str]` | `[]` | Allowed SSO `redirectUrl` values or `fnmatch` patterns |
-| `auth.access_token_lifetime_seconds` | `int` | `3600` | Lifetime of access tokens issued together with a refresh token. Tokens issued without one do not expire |
+| `auth.sso_redirect_allowlist` | `list[str]` | `[]` | Allowed SSO `redirectUrl` values; wildcards only after the host (e.g. `https://ui.example/*`) |
+| `auth.access_token_lifetime_seconds` | `int` | `3600` | Lifetime of access tokens issued together with a refresh token |
+| `auth.non_refreshable_token_lifetime_seconds` | `int \| None` | `604800` (7 days) | Lifetime of access tokens issued without a refresh token; `null`: they never expire |
 | `auth.gitlab.issuer` | `str \| None` | `None` | OIDC issuer URL |
 | `auth.gitlab.client_id` | `str \| None` | `None` | OAuth application ID. SSO is enabled when `issuer` and `client_id` are set |
 | `auth.gitlab.client_secret` | `SecretStr \| None` | `None` | OAuth secret |

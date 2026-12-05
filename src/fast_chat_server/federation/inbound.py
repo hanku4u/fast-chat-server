@@ -35,7 +35,7 @@ from fast_chat_server.core.state_res import StateIds
 from fast_chat_server.federation.client import FederationError, q
 from fast_chat_server.services.events import MAX_EVENT_BYTES, load_event_json
 from fast_chat_server.services.state import state_after
-from fast_chat_server.storage.models import Event, Room
+from fast_chat_server.storage.models import BlockedRoom, Event, Room
 
 if TYPE_CHECKING:
     from fast_chat_server.app import MatrixServer
@@ -118,6 +118,15 @@ class InboundHandler:
         async with self.server.db.read() as session:
             room = await session.get(Room, room_id)
         return get_room_version(room.room_version) if room else None
+
+    async def accepts_pdus_for(self, room_id: str) -> RoomVersion | None:
+        """The room's version if inbound PDUs for it are handled: a room we know that
+        an admin hasn't shut down."""
+        async with self.server.db.read() as session:
+            room = await session.get(Room, room_id)
+            if room is None or await session.get(BlockedRoom, room_id) is not None:
+                return None
+        return get_room_version(room.room_version)
 
     async def verified(self, pdu: Any, version: RoomVersion) -> dict[str, Any]:
         event = parse_pdu(pdu, version)
@@ -379,9 +388,8 @@ class InboundHandler:
                 if not isinstance(by_type, dict):
                     continue
                 for receipt_type, by_user in by_type.items():
-                    if receipt_type not in ("m.read", "m.read.private") or not isinstance(
-                        by_user, dict
-                    ):
+                    # Private receipts never leave their user's server.
+                    if receipt_type != "m.read" or not isinstance(by_user, dict):
                         continue
                     for user_id, data in by_user.items():
                         if UserID.parse(user_id).server_name != origin or not isinstance(

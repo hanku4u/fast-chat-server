@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from fast_chat_server.errors import ErrCode, MatrixError
@@ -288,7 +288,10 @@ class SyncService:
             if users or since_typing is not None:
                 ephemeral.append({"type": "m.typing", "content": {"user_ids": users}})
         receipt_query = select(Receipt).where(
-            Receipt.room_id == room_id, Receipt.stream_id <= to_pos
+            Receipt.room_id == room_id,
+            Receipt.stream_id <= to_pos,
+            # Private receipts are only for the user who sent them.
+            or_(Receipt.receipt_type != "m.read.private", Receipt.user_id == requester.user_id),
         )
         if since_pos is not None:
             receipt_query = receipt_query.where(Receipt.stream_id > since_pos)
@@ -518,7 +521,9 @@ class SyncService:
             cap = await self.visibility_cap(session, room_id, requester.user_id)
             target = (
                 await session.execute(
-                    select(Event).where(Event.event_id == event_id, Event.room_id == room_id)
+                    select(Event).where(
+                        Event.event_id == event_id, Event.room_id == room_id, visible_event()
+                    )
                 )
             ).scalar_one_or_none()
             if target is None or (cap is not None and target.stream_ordering > cap):
@@ -546,15 +551,18 @@ class SyncService:
                     )
                 ).scalars()
             )
-            state_rows = list(
-                (
-                    await session.execute(
-                        select(Event)
-                        .join(CurrentStateEvent, CurrentStateEvent.event_id == Event.event_id)
-                        .where(CurrentStateEvent.room_id == room_id)
-                    )
-                ).scalars()
-            )
+            # The state at the last event returned (current state if it's unknown).
+            last = after[-1] if after else target
+            state_ids = await self.server.state.after(session, last.event_id)
+            if state_ids is not None:
+                state_query = select(Event).where(Event.event_id.in_(list(state_ids.values())))
+            else:
+                state_query = (
+                    select(Event)
+                    .join(CurrentStateEvent, CurrentStateEvent.event_id == Event.event_id)
+                    .where(CurrentStateEvent.room_id == room_id)
+                )
+            state_rows = list((await session.execute(state_query)).scalars())
             kwargs: dict[str, Any] = {
                 "user_id": requester.user_id,
                 "device_id": requester.device_id,

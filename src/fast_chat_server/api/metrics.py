@@ -25,11 +25,12 @@ class MetricsEndpoint:
         response: Response
         token = self.server.settings.metrics.bearer_token
         headers = dict(scope["headers"])
-        given = headers.get(b"authorization", b"").decode("latin-1")
+        # Compare bytes: compare_digest rejects str with non-ASCII characters.
+        given = headers.get(b"authorization", b"")
         if scope["method"] not in ("GET", "HEAD"):
             response = PlainTextResponse("Method not allowed", status_code=405)
         elif token is not None and not hmac.compare_digest(
-            given, f"Bearer {token.get_secret_value()}"
+            given, f"Bearer {token.get_secret_value()}".encode()
         ):
             response = PlainTextResponse(
                 "Unauthorized", status_code=401, headers={"WWW-Authenticate": "Bearer"}

@@ -11,13 +11,13 @@ import json
 import logging
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import JSON, cast, delete, func, or_, select, type_coerce
 
 from fast_chat_server import __version__
 from fast_chat_server.core.ids import UserID
 from fast_chat_server.errors import ErrCode, MatrixError
 from fast_chat_server.services.events import MAIN_STREAM, load_event_json
-from fast_chat_server.services.util import now_ms
+from fast_chat_server.services.util import LIKE_ESCAPE, contains_pattern, now_ms
 from fast_chat_server.storage.models import (
     AccessToken,
     AdminAuditEntry,
@@ -164,11 +164,11 @@ class AdminService:
         limit, offset = _page(limit, offset)
         query = select(User).order_by(User.user_id)
         if search:
-            pattern = f"%{search.lower()}%"
+            pattern = contains_pattern(search.lower())
             query = query.where(
                 or_(
-                    func.lower(User.user_id).like(pattern),
-                    func.lower(User.display_name).like(pattern),
+                    func.lower(User.user_id).like(pattern, escape=LIKE_ESCAPE),
+                    func.lower(User.display_name).like(pattern, escape=LIKE_ESCAPE),
                 )
             )
         if deactivated is not None:
@@ -338,17 +338,39 @@ class AdminService:
             query = select(Room).order_by(Room.created_ts.desc(), Room.room_id)
             if search:
                 # Room IDs, names and aliases (in current state).
-                pattern = f"%{search.lower()}%"
-                named = (
-                    select(CurrentStateEvent.room_id)
-                    .join(Event, Event.event_id == CurrentStateEvent.event_id)
-                    .where(
-                        CurrentStateEvent.type.in_(("m.room.name", "m.room.canonical_alias")),
-                        func.lower(Event.json).like(pattern),
+                pattern = contains_pattern(search.lower())
+                # Events are stored as text: Postgres needs a cast to JSON, while
+                # SQLite's JSON functions take the text as it is (and CAST(... AS
+                # JSON) there would turn it into a number).
+                event_json = (
+                    type_coerce(Event.json, JSON)
+                    if self.server.db.is_sqlite
+                    else cast(Event.json, JSON)
+                )
+
+                def state_value(event_type: str, key: str) -> Any:
+                    # Only the value itself: the rest of the event JSON would match
+                    # common words and every "_" in its keys.
+                    return (
+                        select(CurrentStateEvent.room_id)
+                        .join(Event, Event.event_id == CurrentStateEvent.event_id)
+                        .where(
+                            CurrentStateEvent.type == event_type,
+                            CurrentStateEvent.state_key == "",
+                            func.lower(event_json[("content", key)].as_string()).like(
+                                pattern, escape=LIKE_ESCAPE
+                            ),
+                        )
                     )
+
+                named = state_value("m.room.name", "name").union(
+                    state_value("m.room.canonical_alias", "alias")
                 )
                 query = query.where(
-                    or_(func.lower(Room.room_id).like(pattern), Room.room_id.in_(named))
+                    or_(
+                        func.lower(Room.room_id).like(pattern, escape=LIKE_ESCAPE),
+                        Room.room_id.in_(named),
+                    )
                 )
             rooms = list((await session.execute(query.offset(offset).limit(limit + 1))).scalars())
             summaries = await self._room_summaries(session, rooms)

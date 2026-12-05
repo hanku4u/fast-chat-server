@@ -7,7 +7,11 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from fast_chat_server.core.auth_rules import get_named_level, get_user_power_level
+from fast_chat_server.core.auth_rules import (
+    get_named_level,
+    get_send_level,
+    get_user_power_level,
+)
 from fast_chat_server.core.ids import InvalidIdError, RoomAlias, RoomID, UserID
 from fast_chat_server.core.room_versions import CREATABLE_ROOM_VERSIONS, get_room_version
 from fast_chat_server.errors import ErrCode, MatrixError
@@ -18,6 +22,7 @@ from fast_chat_server.storage.models import RoomAlias as RoomAliasRow
 
 if TYPE_CHECKING:
     from fast_chat_server.app import MatrixServer
+    from fast_chat_server.services.auth import Requester
 
 PRESETS = {
     "private_chat": {"join_rule": "invite", "history_visibility": "shared", "guest": "can_join"},
@@ -123,6 +128,28 @@ class RoomService:
         membership = await self.events.membership(session, room_id, user_id)
         if membership not in allowed:
             raise MatrixError(403, ErrCode.FORBIDDEN, f"{user_id} is not in room {room_id}")
+
+    async def set_directory_visibility(
+        self, session: AsyncSession, room_id: str, requester: Requester, public: bool
+    ) -> None:
+        """List a room in the public directory, or remove it.
+
+        Server admins may always; otherwise the requester must be joined, with the
+        power level to set the room's address (m.room.canonical_alias), as in Synapse.
+        """
+        room = await self.events.get_room(session, room_id)
+        if not requester.is_admin:
+            await self.require_membership(session, room_id, requester.user_id)
+            state = await self.events.current_state(session, room_id)
+            version = get_room_version(room.room_version)
+            needed = get_send_level(state, "m.room.canonical_alias", True, version)
+            if get_user_power_level(state, requester.user_id, version) < needed:
+                raise MatrixError(
+                    403,
+                    ErrCode.FORBIDDEN,
+                    "You need permission to set the room's address to change its directory listing",
+                )
+        room.is_public = public
 
     # --- aliases ----------------------------------------------------------------------
 

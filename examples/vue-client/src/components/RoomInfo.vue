@@ -6,7 +6,7 @@ import { computed, ref, watchEffect } from "vue";
 import UserAvatar from "./UserAvatar.vue";
 import UserPicker from "./UserPicker.vue";
 import { errorText, me, serverOf, track } from "../lib/session";
-import { agents, canSendState, isAgent, notify, openRoom, panel, powerLevel } from "../lib/store";
+import { adminInfo, agents, canSendState, isAgent, notify, openRoom, panel, powerLevel } from "../lib/store";
 
 const props = defineProps<{ room: Room }>();
 const c = me();
@@ -60,6 +60,8 @@ const can = computed(() => {
     name: canSendState(props.room, EventType.RoomName),
     topic: canSendState(props.room, EventType.RoomTopic),
     joinRules: canSendState(props.room, EventType.RoomJoinRules),
+    // The server lets members who may set the address change the directory listing.
+    publish: canSendState(props.room, EventType.RoomCanonicalAlias),
     powerLevels: canSendState(props.room, EventType.RoomPowerLevels),
     invite: myLevel.value >= (levels.value.invite ?? 0),
     kick: myLevel.value >= (levels.value.kick ?? 50),
@@ -171,7 +173,12 @@ async function leave(): Promise<void> {
           <dt>Your level</dt><dd>{{ myLevel }} <span v-if="role(myLevel)" class="badge">{{ role(myLevel) }}</span></dd>
         </dl>
         <label v-if="published !== null" class="inline">
-          <input type="checkbox" :checked="published" @change="setPublic(($event.target as HTMLInputElement).checked)" />
+          <input
+            type="checkbox"
+            :checked="published"
+            :disabled="!can.publish && !adminInfo"
+            @change="setPublic(($event.target as HTMLInputElement).checked)"
+          />
           Listed in the public room directory
         </label>
       </section>

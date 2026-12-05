@@ -10,6 +10,7 @@ from sqlalchemy import or_, select
 from fast_chat_server.api.deps import Auth, Body, Server, require_self
 from fast_chat_server.core.room_versions import CREATABLE_ROOM_VERSIONS, KNOWN_ROOM_VERSIONS
 from fast_chat_server.errors import ErrCode, MatrixError
+from fast_chat_server.services.util import LIKE_ESCAPE, contains_pattern
 from fast_chat_server.storage.models import Device, User
 
 router = APIRouter(prefix="/v3")
@@ -141,7 +142,7 @@ async def get_room_account_data(
 async def user_directory(server: Server, requester: Auth, body: Body) -> dict[str, Any]:
     term = str(body.get("search_term", "")).strip().lower()
     limit = max(1, min(int(body.get("limit", 10)), 50))
-    pattern = f"%{term}%"
+    pattern = contains_pattern(term)
     async with server.db.read() as session:
         rows = list(
             (
@@ -149,7 +150,10 @@ async def user_directory(server: Server, requester: Auth, body: Body) -> dict[st
                     select(User)
                     .where(
                         User.is_deactivated.is_(False),
-                        or_(User.user_id.ilike(pattern), User.display_name.ilike(pattern)),
+                        or_(
+                            User.user_id.ilike(pattern, escape=LIKE_ESCAPE),
+                            User.display_name.ilike(pattern, escape=LIKE_ESCAPE),
+                        ),
                     )
                     .order_by(User.user_id)
                     .limit(limit + 1)

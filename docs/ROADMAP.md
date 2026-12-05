@@ -16,38 +16,6 @@ need a failing test first. Each is tracked as a GitHub issue labelled `bug`
 (numbers in brackets). Fix them before the Priority 1 work, or alongside it:
 most are small.
 
-### Security and access control
-
-- **Private read receipts are sent to everyone** *(checked)*. (#5) `/sync` returns
-  every receipt row in the room, including other users' `m.read.private`
-  (`services/sync.py`, `_joined_room`). They must go only to their owner.
-- **A shut-down room can be rejoined over federation** *(checked)*. (#6)
-  `make_join` checks `ensure_not_blocked`, but `send_join`
-  (`federation/membership.py`, `send_membership`) does not, so a remote server
-  that skips `make_join` gets in. Inbound `/send` doesn't check either.
-- **Access tokens without a refresh token never expire** *(checked)* (#7)
-  (`expires_ts` is NULL in `AuthService.issue_tokens`). Together with groups
-  being checked only at login, a user removed from GitLab keeps access, admin
-  rights included, until an admin logs them out.
-- **Login tokens and SSO state can be redeemed twice in a race.** (#8)
-  `consume_login_token` and `SsoService.finish` read then delete the cache
-  entry; use an atomic get-and-delete (`GETDEL` on Redis).
-- **Concurrent refreshes of one refresh token** (#9) can both succeed instead of
-  triggering reuse detection (`AuthService.refresh` reads `next_token_id`
-  without a row lock).
-- **Logging in with an existing `device_id`** (#10) keeps that device's old tokens.
-- **The SSO redirect allowlist uses `fnmatch`**: (#11) `https://ui.example*` also
-  matches `https://ui.example.evil.test`. Patterns should end in `/*`.
-- **Admin search** (#12) passes `%` and `_` through to `LIKE` unescaped.
-- **Any joined member can publish a room** (#13) in the room directory
-  (`PUT /directory/list/room/{roomId}` has no power level check).
-- **`/rooms/{roomId}/event/{eventId}` and `/context`** (#14) can return rejected,
-  soft-failed or outlier events (no `visible_event()` filter).
-- **Federation `/event` and `/state`** (#15) only check that the origin once had a
-  member in the room.
-- **The metrics bearer token check** (#16) may answer 500 rather than 401 for a
-  non-ASCII `Authorization` header (`hmac.compare_digest` on `str`).
-
 ### Event graph and federation
 
 - **More than 10 forward extremities lose tips** *(checked)*. (#17) A local event
