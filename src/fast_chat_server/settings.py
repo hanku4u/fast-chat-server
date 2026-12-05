@@ -69,6 +69,9 @@ class AuthSettings(BaseModel):
     # "https://ui.example/*" (see core/redirects.py).
     sso_redirect_allowlist: list[str] = Field(default_factory=list)
     access_token_lifetime_seconds: int = 3600
+    # Access tokens issued without a refresh token expire after this long (then the
+    # client signs in again, and GitLab groups are checked again). None: never.
+    non_refreshable_token_lifetime_seconds: int | None = 7 * 24 * 3600
 
     @field_validator("sso_redirect_allowlist")
     @classmethod

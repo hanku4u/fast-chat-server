@@ -192,17 +192,22 @@ Tokens are random strings with a prefix: `fcs_` (access), `fcsr_` (refresh),
 Only `type: m.login.token` is accepted; anything else gives `400 M_UNKNOWN`.
 `AuthService.issue_tokens`:
 
-- Uses `device_id` from the body, or generates a random 10-character
-  upper-case ID. A new device row is created if needed;
-  `initial_device_display_name` sets or updates its display name.
+- Uses `device_id` from the body, or generates a random 10-character upper-case
+  ID. A `device_id` must be a string of 1 to 255 characters; otherwise the
+  request gets `400 M_INVALID_PARAM` before the login token is used up. A new
+  device row is created if needed. Logging in to an existing device first
+  deletes that device's access and refresh tokens, so the earlier session ends.
+  `initial_device_display_name` sets or updates the device's display name.
 - If the body has `"refresh_token": true`, creates a refresh token and an access
   token that expires after `auth.access_token_lifetime_seconds` (default 3600).
-  The response includes `refresh_token` and `expires_in_ms`.
-- Without it, the access token has **no expiry** (`expires_ts` is NULL). It stays
-  valid until logout, device deletion, admin logout or deactivation.
+- Without it, the access token expires after
+  `auth.non_refreshable_token_lifetime_seconds` (default 7 days). The client then
+  signs in again, which also checks the user's GitLab groups again. Set it to
+  `null` for tokens that never expire.
 
-The response has `user_id`, `device_id`, `access_token`, `home_server` and
-`well_known.m.homeserver.base_url`, plus the refresh fields when requested.
+The response has `user_id`, `device_id`, `access_token`, `home_server`,
+`well_known.m.homeserver.base_url`, `expires_in_ms` when the token expires, and
+`refresh_token` when requested.
 
 ### Authenticating requests
 
@@ -213,7 +218,7 @@ the `access_token` query parameter. `AuthService.authenticate` then:
 |---|---|
 | No token | `401 M_MISSING_TOKEN` |
 | Unknown hash | `401 M_UNKNOWN_TOKEN` |
-| `expires_ts` in the past | `401 M_UNKNOWN_TOKEN` with `soft_logout: true` |
+| `expires_ts` in the past | `401 M_UNKNOWN_TOKEN`, with `soft_logout: true` if the token came with a refresh token (otherwise `false`: sign in again) |
 | User deactivated | `401 M_UNKNOWN_TOKEN "Account has been deactivated"` |
 
 On success it returns a `Requester(user_id, device_id, token_id, is_admin)`.
@@ -231,7 +236,9 @@ On success it returns a `Requester(user_id, device_id, token_id, is_admin)`.
 3. If the user is deactivated: `401 M_UNKNOWN_TOKEN`.
 4. Otherwise issue a new access/refresh pair for the same device, set the old
    token's `next_token_id`, and delete the access tokens that were issued with
-   the old refresh token.
+   the old refresh token. `next_token_id` is set with a conditional update
+   (`WHERE next_token_id IS NULL`). If a concurrent refresh of the same token
+   got there first, this one rolls back and is treated as reuse (step 2).
 
 The response contains `access_token`, `refresh_token` and `expires_in_ms`.
 
@@ -260,9 +267,11 @@ Admins can also log users out and deactivate them; see [`admin.md`](admin.md).
 Consequences:
 
 - Group membership is evaluated only at login. Removing someone from the
-  allowed group in GitLab does not end their sessions. Without refresh tokens
-  their access tokens never expire. Use the admin API (logout or deactivate) to
-  cut access immediately.
+  allowed group in GitLab does not end their sessions until their next sign-in:
+  at the latest when a refresh token or a non-refreshable access token
+  (`auth.non_refreshable_token_lifetime_seconds`) runs out, if the client then
+  has to sign in again. Use the admin API (logout or deactivate) to cut access
+  immediately.
 - Admin status follows the same rule: it is granted or removed at the next SSO
   login, and stays in force for existing tokens until then.
 - A deactivated user can still complete GitLab sign-in, but provisioning fails,
@@ -315,6 +324,7 @@ All under `auth` (`AuthSettings`) and `auth.gitlab` (`GitLabSettings`) in
 | `auth.provider` | `"gitlab"` | `"gitlab"` | Only value supported |
 | `auth.sso_redirect_allowlist` | `list[str]` | `[]` | Allowed `redirectUrl` values; wildcards only after the host (e.g. `https://ui.example/*`) |
 | `auth.access_token_lifetime_seconds` | `int` | `3600` | Lifetime of access tokens issued with a refresh token |
+| `auth.non_refreshable_token_lifetime_seconds` | `int \| None` | `604800` (7 days) | Lifetime of access tokens issued without a refresh token; `null`: never expire |
 | `auth.gitlab.issuer` | `str \| None` | `None` | OIDC issuer URL, e.g. `https://gitlab.corp.example` |
 | `auth.gitlab.client_id` | `str \| None` | `None` | OAuth application ID |
 | `auth.gitlab.client_secret` | `SecretStr \| None` | `None` | OAuth secret (takes precedence over the file) |

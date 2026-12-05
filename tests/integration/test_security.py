@@ -201,3 +201,108 @@ async def test_login_token_can_be_redeemed_once_concurrently(hs: TestHomeserver)
 
     statuses = await asyncio.gather(*(login() for _ in range(5)))
     assert sorted(statuses) == [200, 403, 403, 403, 403]
+
+
+async def test_tokens_without_refresh_expire(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7: an access token issued without a refresh token has a maximum lifetime."""
+    async with TestHomeserver(
+        database_url=f"sqlite+aiosqlite:///{tmp_path}/t.db",
+        auth={"non_refreshable_token_lifetime_seconds": 3600},
+    ) as hs:
+        bob = await hs.login("bob")
+        assert bob.login_response["expires_in_ms"] == 3_600_000  # type: ignore[attr-defined]
+        assert "refresh_token" not in bob.login_response  # type: ignore[attr-defined]
+        await bob.get("/v3/account/whoami")
+
+        import fast_chat_server.services.auth as auth_module
+
+        real_now = auth_module.now_ms
+        monkeypatch.setattr(auth_module, "now_ms", lambda: real_now() + 3_601_000)
+        with pytest.raises(MatrixTestError) as err:
+            await bob.get("/v3/account/whoami")
+        assert err.value.status == 401
+        assert err.value.errcode == "M_UNKNOWN_TOKEN"
+        # It can't be refreshed, so this is not a soft logout.
+        assert err.value.body.get("soft_logout") is False
+
+
+async def test_tokens_without_refresh_can_live_forever_if_configured(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with TestHomeserver(
+        database_url=f"sqlite+aiosqlite:///{tmp_path}/t.db",
+        auth={"non_refreshable_token_lifetime_seconds": None},
+    ) as hs:
+        bob = await hs.login("bob")
+        assert "expires_in_ms" not in bob.login_response  # type: ignore[attr-defined]
+        import fast_chat_server.services.auth as auth_module
+
+        real_now = auth_module.now_ms
+        monkeypatch.setattr(auth_module, "now_ms", lambda: real_now() + 10**12)
+        await bob.get("/v3/account/whoami")
+
+
+async def test_concurrent_refreshes_count_as_reuse(hs: TestHomeserver) -> None:
+    """#9: two concurrent refreshes of one refresh token can't both succeed."""
+    bob = await hs.login("bob", refresh=True)
+    refresh_token = bob.login_response["refresh_token"]  # type: ignore[attr-defined]
+    anon = hs.anonymous()
+
+    async def refresh() -> tuple[int, dict[str, Any]]:
+        resp = await anon.http.post(
+            "/chat/_matrix/client/v3/refresh", json={"refresh_token": refresh_token}
+        )
+        return resp.status_code, resp.json()
+
+    results = await asyncio.gather(*(refresh() for _ in range(3)))
+    assert sorted(status for status, _ in results) == [200, 401, 401]
+    # Reuse ends the device's session, including the tokens the winner got.
+    (winner,) = [body for status, body in results if status == 200]
+    resp = await anon.http.get(
+        "/chat/_matrix/client/v3/account/whoami",
+        headers={"Authorization": f"Bearer {winner['access_token']}"},
+    )
+    assert resp.status_code == 401
+
+
+async def test_login_to_an_existing_device_revokes_its_old_tokens(hs: TestHomeserver) -> None:
+    """#10: logging in again with a device_id replaces that device's tokens."""
+    anon = hs.anonymous()
+
+    async def login(device_id: Any) -> Any:
+        token = await hs.sso_login_token("bob")
+        return await anon.post(
+            "/v3/login",
+            {
+                "type": "m.login.token",
+                "token": token,
+                "device_id": device_id,
+                "refresh_token": True,
+            },
+        )
+
+    first = await login("PHONE")
+    second = await login("PHONE")
+    assert second["device_id"] == "PHONE"
+    for token, ok in ((first["access_token"], False), (second["access_token"], True)):
+        resp = await anon.http.get(
+            "/chat/_matrix/client/v3/account/whoami",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert (resp.status_code == 200) is ok
+    resp = await anon.http.post(
+        "/chat/_matrix/client/v3/refresh", json={"refresh_token": first["refresh_token"]}
+    )
+    assert resp.status_code == 401
+
+    # A device_id that isn't a string is refused (and doesn't use up the login token).
+    token = await hs.sso_login_token("bob")
+    for bad in (123, "", "x" * 300, ["A"]):
+        with pytest.raises(MatrixTestError) as err:
+            await anon.post(
+                "/v3/login", {"type": "m.login.token", "token": token, "device_id": bad}
+            )
+        assert err.value.status == 400
+    await anon.post("/v3/login", {"type": "m.login.token", "token": token})
