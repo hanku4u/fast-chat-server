@@ -50,7 +50,12 @@ maps:
 | `RequestValidationError`, other | 400 `M_INVALID_PARAM` |
 | Any other exception | logged, 500 `M_UNKNOWN` |
 
-`ErrCode` lists the codes in use.
+`ErrCode` lists the codes in use. Integers read from JSON bodies or headers
+(typing `timeout`, `POST /publicRooms` and user directory `limit`, the upload
+`Content-Length`) go through `int_param()` in `services/util.py`: a JSON
+number or numeric string, otherwise 400 `M_INVALID_PARAM`. Integer query
+parameters (`limit`, `timeout`) are validated by FastAPI, with the same
+result.
 
 ### Dependencies (`api/deps.py`)
 
@@ -101,7 +106,7 @@ workers they need Redis.
 
 | Method | Path | Auth | Notes |
 |---|---|---|---|
-| GET | `/v3/sync` | yes | `since`, `timeout`, `filter` (ID or inline JSON), `full_state`; `set_presence` accepted and ignored |
+| GET | `/v3/sync` | yes | `since`, `timeout`, `filter` (ID or inline JSON), `full_state`; `set_presence` accepted and ignored. Unknown filter ID or bad `since`: 400 `M_INVALID_PARAM`; bad inline JSON: 400 `M_BAD_JSON` |
 | POST | `/v3/user/{userId}/filter` | yes | Stores the filter JSON as-is; IDs are `"1"`, `"2"`, ... per user |
 | GET | `/v3/user/{userId}/filter/{filterId}` | yes | Returns the stored JSON |
 
@@ -112,7 +117,7 @@ workers they need Redis.
 | POST | `/v3/createRoom` | yes | `RoomService.create_room()`, see below |
 | POST | `/v3/join/{roomIdOrAlias}` | yes | `via` and `server_name` query parameters are used as join candidates |
 | POST | `/v3/rooms/{roomId}/join` | yes | Same, without server hints |
-| POST | `/v3/rooms/{roomId}/invite` | yes | Body `user_id`, optional `reason` |
+| POST | `/v3/rooms/{roomId}/invite` | yes | Body `user_id` (400 `M_MISSING_PARAM` without it), optional `reason`; the same for kick, ban and unban |
 | POST | `/v3/rooms/{roomId}/leave` | yes | Also rejects invites (remotely if this server is not in the room) |
 | POST | `/v3/rooms/{roomId}/kick` | yes | Sends `leave` for the target |
 | POST | `/v3/rooms/{roomId}/ban` | yes | Sends `ban` for the target |
@@ -126,21 +131,21 @@ workers they need Redis.
 |---|---|---|---|
 | PUT | `/v3/rooms/{roomId}/send/{eventType}/{txnId}` | yes | Idempotent per `(user, device, txnId)` |
 | PUT | `/v3/rooms/{roomId}/redact/{eventId}/{txnId}` | yes | 403 unless the sender may redact the target (own event, or the `redact` power level); `redacts` placed per the room version's `redacts_in_content` |
-| PUT | `/v3/rooms/{roomId}/state/{eventType}[/{stateKey}]` | yes | `m.room.member` refused with 403 (use membership endpoints); `m.room.canonical_alias` aliases must resolve to this room |
+| PUT | `/v3/rooms/{roomId}/state/{eventType}[/{stateKey}]` | yes | `m.room.member` refused with 403 `M_FORBIDDEN` (use membership endpoints); `m.room.canonical_alias` aliases must resolve to this room (400 `M_BAD_STATE`) |
 | GET | `/v3/rooms/{roomId}/state` | yes | Current state; joined, left or banned users |
 | GET | `/v3/rooms/{roomId}/state/{eventType}[/{stateKey}]` | yes | Content, or the whole event with `format=event` |
 | GET | `/v3/rooms/{roomId}/members` | yes | Current member events; `membership` / `not_membership` filters |
 | GET | `/v3/rooms/{roomId}/joined_members` | yes | Joined users only; requester must be joined |
-| GET | `/v3/rooms/{roomId}/messages` | yes | `from`, `to`, `dir` (`b`/`f`), `limit` (max 100) |
-| GET | `/v3/rooms/{roomId}/event/{eventId}` | yes | One event, subject to the visibility cap |
-| GET | `/v3/rooms/{roomId}/context/{eventId}` | yes | `limit` split before/after |
+| GET | `/v3/rooms/{roomId}/messages` | yes | `from`, `to`, `dir` (`b`/`f`, else 400 `M_INVALID_PARAM`), `limit` (max 100) |
+| GET | `/v3/rooms/{roomId}/event/{eventId}` | yes | One event, subject to the visibility cap; rejected, soft-failed and outlier events are 404 |
+| GET | `/v3/rooms/{roomId}/context/{eventId}` | yes | `limit` split before/after; state at the last returned event |
 
 ### Ephemeral and read markers
 
 | Method | Path | Auth | Notes |
 |---|---|---|---|
 | PUT | `/v3/rooms/{roomId}/typing/{userId}` | yes | Must be joined; `timeout` capped at 120 s, 400 `M_INVALID_PARAM` if not an integer |
-| POST | `/v3/rooms/{roomId}/receipt/{receiptType}/{eventId}` | yes | `m.read`, `m.read.private` (receipts) or `m.fully_read` (room account data) |
+| POST | `/v3/rooms/{roomId}/receipt/{receiptType}/{eventId}` | yes | `m.read`, `m.read.private` (receipts) or `m.fully_read` (room account data); other types 400 `M_INVALID_PARAM`. Must be joined |
 | POST | `/v3/rooms/{roomId}/read_markers` | yes | `m.fully_read`, `m.read`, `m.read.private` |
 
 ### Aliases and room directory
@@ -151,7 +156,7 @@ workers they need Redis.
 | PUT | `/v3/directory/room/{roomAlias}` | yes | Local aliases only; requester must be joined to the room; 409 `M_ROOM_IN_USE` if taken |
 | DELETE | `/v3/directory/room/{roomAlias}` | yes | Creator, a server admin, or power level 50 or more |
 | GET | `/v3/directory/list/room/{roomId}` | no | `public` / `private` |
-| PUT | `/v3/directory/list/room/{roomId}` | yes | Any joined member can change it |
+| PUT | `/v3/directory/list/room/{roomId}` | yes | Server admins, or joined members with the power level to send `m.room.canonical_alias` (50 by default); else 403 |
 | GET | `/v3/publicRooms` | no | Public rooms on this server, sorted by joined members; `limit`; `total_room_count_estimate` counts every match, not just the page |
 | POST | `/v3/publicRooms` | yes | Adds `filter.generic_search_term` (substring of the entry's JSON) |
 
@@ -159,14 +164,14 @@ workers they need Redis.
 
 | Method | Path | Auth | Notes |
 |---|---|---|---|
-| GET | `/v3/profile/{userId}` | no | Local users only (from the `users` table) |
-| GET | `/v3/profile/{userId}/{field}` | no | `displayname` or `avatar_url` |
-| PUT | `/v3/profile/{userId}/{field}` | yes | Also sends a new `m.room.member` to every joined room, in one transaction |
-| PUT/GET | `/v3/user/{userId}/account_data/{type}` | yes | Global account data |
-| PUT/GET | `/v3/user/{userId}/rooms/{roomId}/account_data/{type}` | yes | Per-room account data |
+| GET | `/v3/profile/{userId}` | no | Local users only (from the `users` table); 404 otherwise |
+| GET | `/v3/profile/{userId}/{field}` | no | `displayname` or `avatar_url`; 404 for other fields or an unset one |
+| PUT | `/v3/profile/{userId}/{field}` | yes | `require_self`; other fields or a non-string value 400 `M_INVALID_PARAM`. Also sends a new `m.room.member` to every joined room, in one transaction |
+| PUT/GET | `/v3/user/{userId}/account_data/{type}` | yes | Global account data; `require_self`; GET 404 if unset |
+| PUT/GET | `/v3/user/{userId}/rooms/{roomId}/account_data/{type}` | yes | Per-room account data; same rules |
 | POST | `/v3/user_directory/search` | yes | Substring match on user ID or display name over all active local users; `limit` max 50 |
-| GET | `/v3/devices`, `/v3/devices/{deviceId}` | yes | The requester's devices |
-| PUT | `/v3/devices/{deviceId}` | yes | `display_name` |
+| GET | `/v3/devices`, `/v3/devices/{deviceId}` | yes | The requester's devices; 404 for an unknown device |
+| PUT | `/v3/devices/{deviceId}` | yes | `display_name`; 404 for an unknown device |
 | DELETE | `/v3/devices/{deviceId}` | yes | No user-interactive auth; deletes device and tokens |
 
 ### Stubs
@@ -193,7 +198,7 @@ These routes are not registered, so they return 404 `M_UNRECOGNIZED`:
 - `/rooms/{roomId}/upgrade`, `/knock`, `/search`, `/relations`, `/threads`,
   `/report`, `/initialSync`, `/events`, `/voip/turnServer`, `/thirdparty/*`,
   `/user/{userId}/openid/request_token`.
-- Room `invite_3pid` in `createRoom` is rejected with 400.
+- Room `invite_3pid` in `createRoom` is rejected with 400 `M_UNRECOGNIZED`.
 
 In `/sync`, `presence`, `to_device` and `device_lists` are always empty,
 `rooms.knock` is always `{}` and `unread_notifications` is always zero.
@@ -206,7 +211,10 @@ In `/sync`, `presence`, `to_device` and `device_lists` are always empty,
    `CREATABLE_ROOM_VERSIONS` (`"10"`, `"11"`), else 400
    `M_UNSUPPORTED_ROOM_VERSION`.
 2. Preset: `preset`, else `public_chat` if `visibility == "public"`, else
-   `private_chat`. Invitees must be valid user IDs; `invite_3pid` is refused.
+   `private_chat`; an unknown preset is 400 `M_INVALID_PARAM`. Invitees must be
+   valid user IDs (400 `M_INVALID_PARAM`); `invite_3pid` is refused.
+   `initial_state` must be a list of objects with a string `type`, an optional
+   string `state_key` and an optional object `content`, else 400 `M_BAD_JSON`.
 3. In one transaction: insert the `Room` row (`is_public` from `visibility`),
    then `create_room_event()` for `m.room.create` (`creation_content` merged;
    `creator` only for versions without implicit creator), then via
@@ -271,10 +279,27 @@ invited.
 
 - `resolve_alias()`: local aliases from `room_aliases`; remote ones via
   federation (404 if disabled).
-- `create_alias()`: alias must be on this server and free (409).
+- `resolve_alias_servers()` (used by `GET /directory/room/{roomAlias}`): for a
+  remote alias, the servers the remote server returned; for a local one, this
+  server first, then the other servers with users in the room, sorted.
+- `create_alias()`: alias must be on this server (400 `M_INVALID_PARAM`) and
+  free (409).
 - `delete_alias()`: creator, admin, or power level 50 or more in the room.
 - Public directory: `Room.is_public`, set at creation (`visibility`) or with
-  `PUT /directory/list/room/{roomId}`. Only local rooms are listed.
+  `PUT /directory/list/room/{roomId}` (`set_directory_visibility()`: admins, or
+  joined users who may send `m.room.canonical_alias`). Only local rooms are
+  listed. `GET /publicRooms` has no `since` / `next_batch` paging: `limit`
+  only cuts the list.
+
+### Forgetting rooms
+
+`forget(session, room_id, user_id)` needs the user's current membership to be
+`leave` or `ban` (400 `M_UNKNOWN` otherwise; 404 if there is no member event
+for them). It stores a `forgotten_rooms` row with the membership event ID
+(migration `0007_forgotten_rooms`). `/sync` skips a left room whose leave
+event is the forgotten one, and `visibility_cap()` gives 403. A new membership
+event (for example, joining again) no longer matches the stored ID, so the
+room comes back.
 
 ### Profiles
 
@@ -326,7 +351,8 @@ requester's membership rows from `current_state_events`, then per room:
     excluding those in the timeline.
   - `ephemeral`: `m.typing` (if changed since the token's typing serial, or on
     initial sync when someone is typing) and `m.receipt` built from `receipts`
-    rows with `since < stream_id <= to_pos`.
+    rows with `since < stream_id <= to_pos`. `m.read.private` receipts are
+    only included for their own user.
   - `account_data`: room account data changed in range.
   - `summary` (initial only): heroes (up to 5 other joined/invited users),
     joined and invited counts.
@@ -337,7 +363,8 @@ requester's membership rows from `current_state_events`, then per room:
   inviter's member event, plus the invite itself. Included when the invite is
   new since `since`.
 - **leave/ban**: only on incremental syncs when the membership changed after
-  `since`; timeline up to the leave event, empty state.
+  `since`, and not if the room was forgotten at that event; timeline up to the
+  leave event, empty state.
 
 Global account data changed in range goes to `account_data`. `next_batch` is
 `s<to_pos>_<typing serial>`.
@@ -358,9 +385,10 @@ data filters, ...) is stored but ignored.
 ### History visibility
 
 `visibility_cap()` treats every room as `shared`: joined users see all history;
-users who left or were banned see events up to their leave/ban event; anyone
-else gets 403. It is used by `/messages`, `/context`, `/event`, `/state` and
-`/members`.
+users who left or were banned see events up to their leave/ban event, until
+they forget the room; anyone else gets 403. It is used by `/messages`,
+`/context`, `/event`, `/state`, `/state/{eventType}` and `/members`. `/state`
+and `/members` return the current state even for users who left.
 
 ### `/messages`
 
@@ -381,8 +409,10 @@ stored events, the page is computed again.
 ### `/context`
 
 `context()` splits `limit` (0..100) as `limit // 2` before and the rest after
-the target. `state` is the room's current state, not the state at the event.
-`start` and `end` are page tokens.
+the target, all capped by `visibility_cap()`. A target that is rejected,
+soft-failed, an outlier or past the cap is 404. `state` is the state after the
+last returned event (`StateStore.after()`), falling back to current state if
+that is unknown. `start` and `end` are page tokens.
 
 ## Ephemeral data (`services/ephemeral.py`)
 
@@ -409,4 +439,10 @@ servers, as `m.receipt` EDUs.
 - `tests/integration/test_login.py`: SSO and token login.
 - `tests/integration/test_app.py`: mounting under a prefix, well-known, error
   format, CORS.
+- `tests/integration/test_api_ops_fixes.py`: malformed input gives 400s,
+  `m.room.member` via the state endpoint is 403, `publicRooms` totals,
+  `/forget`, remote alias servers.
+- `tests/integration/test_security.py`: private receipts, literal search
+  wildcards, directory publishing needs power, `/event` and `/context`
+  visibility and state.
 - `tests/e2e/js/e2e.mjs`: the same flows with `matrix-js-sdk`.

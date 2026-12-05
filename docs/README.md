@@ -9,6 +9,7 @@ please fix the page.
 
 | Page | Covers |
 |---|---|
+| [quickstart.md](quickstart.md) | Running the demo, and mounting the server with an agent in your own FastAPI app |
 | [architecture.md](architecture.md) | Layers, `MatrixServer`, mounting with `install()`, lifespan, the write path and fan-out, workers |
 | [configuration.md](configuration.md) | Every setting (`FCS_` environment variables), the `fcs` CLI, Docker and Compose |
 | [ROADMAP.md](ROADMAP.md) | What is missing or partial, and what to build next |

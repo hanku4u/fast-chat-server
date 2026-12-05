@@ -22,13 +22,17 @@ uv run fcs mock-oidc --port 9000 &
 FCS_SERVER_NAME=localhost FCS_PUBLIC_BASEURL=http://localhost:8008 \
 FCS_AUTH__GITLAB__ISSUER=http://localhost:9000 FCS_AUTH__GITLAB__CLIENT_ID=fcs \
 FCS_AUTH__GITLAB__CLIENT_SECRET=secret \
+FCS_AUTH__GITLAB__ALLOWED_GROUPS='["eng"]' \
+FCS_AUTH__GITLAB__ADMIN_GROUPS='["eng/chat-admins"]' \
 FCS_AUTH__SSO_REDIRECT_ALLOWLIST='["http://localhost:5173/*"]' \
 FCS_CORS__ALLOW_ORIGINS='["http://localhost:5173"]' \
 uv run fcs run --port 8008
 ```
 
 The mock GitLab signs you in as `alice`, `bob`, `admin` (all in group `eng`) or
-`carol` (group `sales`, which is refused by default). There are no passwords.
+`carol` (group `sales`, refused by `allowed_groups=["eng"]` above and in the
+Compose stack). `admin` is also in `eng/chat-admins`, so it is a server admin.
+There are no passwords.
 
 ## Login (GitLab SSO)
 
@@ -101,14 +105,16 @@ SDK's events; making the client itself reactive is slow and breaks the SDK.
 
 | Area | Endpoints / SDK calls |
 |---|---|
-| Rooms | `createRoom` (presets, name, topic, alias, invites, initial state), `joinRoom` (ID or alias), `invite`, `kick`, `ban`, `unban`, `leave` |
+| Rooms | `createRoom` (presets, name, topic, alias, invites, initial state), `joinRoom` (ID or alias), `invite`, `kick`, `ban`, `unban`, `leave`, `forget` (after leaving) |
 | Messages | `sendEvent` / `sendTextMessage` (idempotent by transaction ID), `redactEvent`, `scrollback` / `/messages`, `/context`, `fetchRoomEvent` |
-| State | `sendStateEvent`, `getStateEvent`, `/state`, `/members`, `/joined_members` |
+| State | `sendStateEvent` (not for `m.room.member`: use the membership calls), `getStateEvent`, `/state`, `/members`, `/joined_members` |
 | Sync | `/sync` long-polling with filters (timeline limit, room lists) |
 | Ephemeral | typing (`sendTyping`), read receipts (`sendReadReceipt`), read markers |
 | Users | profiles (`setDisplayName`, `setAvatarUrl`), user directory search, account data (global and per room) |
-| Media | `uploadContent`; download with **authenticated** media (`mxcUrlToHttp(..., useAuthentication=true)` and an `Authorization` header) |
-| Discovery | `/.well-known/matrix/client`, `/versions`, `/capabilities`, public room directory |
+| Devices | `getDevices`, `setDeviceDetails`, `deleteDevice` (no user-interactive auth), `logout` |
+| Media | `uploadContent` (limit from `getMediaConfig()`, optionally a per-user quota; both give 413 `M_TOO_LARGE`); download with **authenticated** media (`mxcUrlToHttp(..., useAuthentication=true)` and an `Authorization` header) |
+| Directory | `getRoomIdForAlias`, `createAlias`, `deleteAlias`, `publicRooms` (with `generic_search_term`), `setRoomDirectoryVisibility` (needs the power level for `m.room.canonical_alias`, 50 by default) |
+| Discovery | `/.well-known/matrix/client`, `/versions`, `/capabilities` |
 
 Rooms can include users from other department servers: invite them by full
 Matrix ID (`@carol:sales.corp.example`). The user directory lists only local
@@ -116,8 +122,10 @@ users, and only once they have signed in.
 
 Not available yet: end-to-end encryption (disabled by policy; `m.room.encryption`
 is rejected), push notifications, server-side relation aggregation (`/relations`,
-`/threads`, bundled edits and reactions), spaces, Sliding Sync. Presence always
-reports `offline`.
+`/threads`, bundled edits and reactions), spaces, Sliding Sync, server-side
+search (`/search`), room upgrades, knocking, thumbnails (the thumbnail endpoint
+returns the original file) and URL previews. Presence always reports
+`offline`. `publicRooms` returns one page (`limit`), with no `next_batch`.
 
 ### Media in `<img>` tags
 
@@ -180,7 +188,7 @@ Mounted next to the client API (`<base_url>/_fcs/v1`):
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /_fcs/v1/server` | server name, version, SSO and encryption settings |
+| `GET /_fcs/v1/server` | server name, version, client base URL, federation mode, SSO and encryption settings, default room version |
 | `GET /_fcs/v1/agents` | LLM agents on this server (when agents are enabled) |
 | `/_fcs/admin/v1/...` | Server administration, for users in the server's admin groups; see [`admin.md`](admin.md) |
 
@@ -191,5 +199,8 @@ With `FCS_ENABLE_DOCS=true`, each API part serves OpenAPI docs, e.g.
 
 Errors use the Matrix format `{"errcode": "M_FORBIDDEN", "error": "..."}`; the
 SDK raises them as `MatrixError` with `.errcode`. Expired access tokens return
-`M_UNKNOWN_TOKEN` with `soft_logout: true`: refresh with the refresh token (see
-*Token refresh* above), or sign in again.
+`M_UNKNOWN_TOKEN`. If the token came with a refresh token, `soft_logout` is
+`true`: refresh (see *Token refresh* above). Otherwise it is `false`: sign in
+again. Tokens without a refresh token last 7 days by default. Malformed
+parameters (a non-integer `limit` or `timeout`, an unknown receipt type) are
+400 `M_INVALID_PARAM`; permission problems are 403 `M_FORBIDDEN`.

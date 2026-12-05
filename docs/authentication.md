@@ -68,7 +68,7 @@ in the Docker Compose stack).
 
 `GET /v3/login/sso/redirect?redirectUrl=...` (and
 `/v3/login/sso/redirect/{idp_id}`, where `idp_id` must be `gitlab`, otherwise
-`404 M_NOT_FOUND`):
+`404 M_NOT_FOUND`; without `redirectUrl`, `400 M_MISSING_PARAM`):
 
 1. Checks `redirectUrl` against `auth.sso_redirect_allowlist` (see below).
 2. Generates a random `state`, `nonce` and PKCE `code_verifier`, and computes the
@@ -82,7 +82,10 @@ in the Docker Compose stack).
 
 ### Step 2: callback (`SsoService.finish`)
 
-`GET {prefix}/_fcs/v1/sso/callback?code=...&state=...`:
+`GET {prefix}/_fcs/v1/sso/callback?code=...&state=...`. Both parameters are
+required: if GitLab redirects back without `code` (for example
+`?error=access_denied` when the user cancels), the result is
+`400 M_MISSING_PARAM`.
 
 1. Looks up `sso_state:{state}` in the bus cache. If it is missing or expired:
    `400 M_FORBIDDEN "Unknown or expired SSO session"`. The entry is deleted, so a
@@ -191,6 +194,8 @@ Tokens are random strings with a prefix: `fcs_` (access), `fcsr_` (refresh),
 ### Login (`POST /v3/login`)
 
 Only `type: m.login.token` is accepted; anything else gives `400 M_UNKNOWN`.
+A missing `token` is `400 M_MISSING_PARAM`, and an
+`initial_device_display_name` that is not a string is `400 M_INVALID_PARAM`.
 `AuthService.issue_tokens`:
 
 - Uses `device_id` from the body, or generates a random 10-character upper-case
@@ -227,7 +232,8 @@ On success it returns a `Requester(user_id, device_id, token_id, is_admin)`.
 
 ### Refresh (`POST /v3/refresh`)
 
-`AuthService.refresh` implements rotation with reuse detection:
+A missing `refresh_token` is `400 M_MISSING_PARAM`. `AuthService.refresh`
+implements rotation with reuse detection:
 
 1. Look up the refresh token. Unknown: `401 M_UNKNOWN_TOKEN`.
 2. If it has already been exchanged (`next_token_id` is set), assume theft:
@@ -241,7 +247,9 @@ On success it returns a `Requester(user_id, device_id, token_id, is_admin)`.
    (`WHERE next_token_id IS NULL`). If a concurrent refresh of the same token
    got there first, this one rolls back and is treated as reuse (step 2).
 
-The response contains `access_token`, `refresh_token` and `expires_in_ms`.
+The response contains `access_token`, `refresh_token` and `expires_in_ms`
+(`auth.access_token_lifetime_seconds`). Refresh tokens themselves do not
+expire; they end when used, on logout, or on reuse.
 
 ### Logout and devices
 
@@ -263,7 +271,7 @@ Admins can also log users out and deactivate them; see [`admin.md`](admin.md).
 | `allowed_groups` | SSO callback only |
 | `admin_groups` (sets `users.is_admin`) | SSO callback only |
 | Deactivated flag | SSO callback, every authenticated request, refresh |
-| Access token expiry | Every authenticated request (only tokens issued with refresh) |
+| Access token expiry | Every authenticated request (all tokens, unless `non_refreshable_token_lifetime_seconds` is `null`) |
 
 Consequences:
 
@@ -341,6 +349,10 @@ All under `auth` (`AuthSettings`) and `auth.gitlab` (`GitLabSettings`) in
   redirect allowlist, single-use login tokens, bad callback state, missing and
   unknown tokens, unsupported login types, refresh rotation and reuse
   detection, logout, `/_fcs/v1/server`.
+- `tests/integration/test_security.py`: concurrent redemption of one login
+  token, expiry of tokens without refresh (and `null` lifetime), concurrent
+  refreshes counted as reuse, login to an existing device revoking its old
+  tokens.
 - `tests/integration/test_admin.py::test_users`: deactivation blocks tokens and
   later SSO logins; reactivation; admin logout.
 - `tests/unit/core/test_core_misc.py::test_normalize_localpart`.

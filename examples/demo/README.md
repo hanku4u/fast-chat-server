@@ -23,6 +23,10 @@ number each) and the mock GitLab, and reach each other through static routes
 local storage, so use a private window or another browser profile for a second
 user on the same server.
 
+The image sets `FCS_SIGNING_KEY_PATH=/data/signing.key` and
+`FCS_MEDIA__STORE_PATH=/data/media`; each server keeps them in its own volume
+(`eng-data`, `sales-data`).
+
 Behind a TLS-inspecting proxy, build the image first with the proxy's CA as a
 build secret (see the [Dockerfile](../../Dockerfile)) and then run
 `up --no-build`.
@@ -41,9 +45,11 @@ FCS_AUTH__SSO_REDIRECT_ALLOWLIST='["http://localhost:8008/*"]' \
 uv run python examples/demo/server.py
 ```
 
-Then open http://localhost:8008. The data goes to `fcs.db`, `media_store/` and
-`signing.key` in the current directory unless `FCS_DATABASE_URL`,
-`FCS_MEDIA__STORE_PATH` and `FCS_SIGNING_KEY_PATH` say otherwise.
+Then open http://localhost:8008. The data goes to `fcs.db` and `media_store/`
+in the current directory unless `FCS_DATABASE_URL` and `FCS_MEDIA__STORE_PATH`
+say otherwise. Without `FCS_SIGNING_KEY_PATH` the server generates a new
+signing key at every start (and logs a warning); that is fine for one server
+on its own.
 
 ## Things to try
 

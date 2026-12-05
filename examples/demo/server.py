@@ -199,7 +199,7 @@ echo: MatrixAgent[None] = MatrixAgent(
 
 settings = Settings()
 matrix = MatrixServer(settings)
-matrix.agents.register(helpdesk)  # first use of matrix.agents must come before install()
+matrix.agents.register(helpdesk)  # before the app starts (before or after install())
 matrix.agents.register(echo)
 
 app = FastAPI(title="fast-chat-server demo", docs_url=None, redoc_url=None)

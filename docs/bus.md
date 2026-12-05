@@ -28,6 +28,7 @@ class Cache(Protocol):
     async def get(self, key: str) -> bytes | None: ...
     async def set(self, key: str, value: bytes, ttl_ms: int | None = None) -> None: ...
     async def delete(self, key: str) -> None: ...
+    async def pop(self, key: str) -> bytes | None: ...  # get and delete atomically
 
 @dataclass
 class Bus:
@@ -46,6 +47,10 @@ Semantics shared by both backends:
   `timeout` seconds.
 - Publishing to a channel with no subscribers is a no-op.
 - `Cache.set` without `ttl_ms` stores the value without expiry.
+- `Cache.pop` returns the value and deletes it in one atomic step, or returns
+  `None` if the key is missing or expired. Of several concurrent `pop` calls
+  for one key, only one gets the value. Use it for values that may be used
+  once.
 
 ## `create_bus(redis_url, *, namespace)`
 
@@ -75,6 +80,8 @@ raises `RuntimeError`.
 - `MemoryCache` is a dict of `key -> (value, expiry)` using `time.monotonic()`.
   Expired entries are removed when read. It holds at most 10,000 entries
   (`max_entries`); when full, inserting a new key evicts the oldest inserted key.
+  `pop` removes the entry with no `await` between lookup and removal, so it is
+  atomic within the event loop.
 
 ## Redis / Dragonfly backend (`bus/redis.py`)
 
@@ -87,14 +94,14 @@ raises `RuntimeError`.
 - `RedisSubscription.get` calls `get_message(ignore_subscribe_messages=True,
   timeout=...)` and decodes bytes to `str`.
 - `RedisCache` uses `GET`, `SET key value PX ttl_ms` (no `PX` when `ttl_ms` is
-  `None`) and `DEL`.
+  `None`), `DEL`, and `GETDEL` for `pop` (Redis 6.2 or later).
 
 ### Dragonfly compatibility
 
-Only plain commands are used: `GET`, `SET` with `PX`, `DEL`, `PUBLISH`,
-`SUBSCRIBE`, `UNSUBSCRIBE`. There are no Lua scripts, modules, streams or
-transactions, so Dragonfly works as a drop-in replacement. CI runs the test
-suite against Redis 7 and against Dragonfly (`.github/workflows`, matrix entries
+Only plain commands are used: `GET`, `SET` with `PX`, `DEL`, `GETDEL`,
+`PUBLISH`, `SUBSCRIBE`, `UNSUBSCRIBE`. There are no Lua scripts, modules,
+streams or transactions, so Dragonfly works as a drop-in replacement. CI runs
+the test suite against Redis 7 and against Dragonfly (`.github/workflows`, matrix entries
 `bus: redis` and `bus: dragonfly`), and `docker-compose.yml` uses Dragonfly.
 
 ## Who uses the bus
@@ -126,22 +133,22 @@ the in-memory bus, only waiters in the same process are woken.
 ### `SsoService` (`services/sso.py`): SSO state
 
 `sso_state:{state}` holds the redirect URL, nonce and PKCE verifier between the
-redirect and the callback, with a 10-minute TTL. It is read and then deleted in
-the callback.
+redirect and the callback, with a 10-minute TTL. The callback takes it with
+`cache.pop`, so a state can be used only once.
 
 ### `AuthService` (`services/auth.py`): login tokens
 
 `login_token:{sha256(token)}` holds the user ID for 2 minutes, between the SSO
-callback and `POST /login`. It is read and then deleted on use.
+callback and `POST /login`. `POST /login` takes it with `cache.pop`, so two
+concurrent logins with the same token cannot both succeed.
 
 See [`authentication.md`](authentication.md) for both flows.
 
 ## Running several workers
 
-`fcs run` refuses `--workers > 1` with SQLite, and does not start more than one
-process itself (the option is not passed to uvicorn). To run several workers,
-start several processes against Postgres with `redis_url` set. This is what is
-shared and what is not:
+`fcs run` always runs one process; it has no `--workers` option. To run
+several workers, start several processes against Postgres with `redis_url`
+set. This is what is shared and what is not:
 
 | Concern | Where it lives | Shared across workers? |
 |---|---|---|
@@ -190,6 +197,7 @@ flushed first; it may point to Dragonfly):
 | `test_publish_without_subscribers` | Publishing to an empty channel does not fail |
 | `test_cache` | `get`/`set`/`delete`, and TTL expiry |
 | `test_namespaces_are_isolated` | Two buses with different namespaces don't share cache keys |
+| `test_cache_pop_is_atomic` | Of 10 concurrent `pop` calls only one gets the value; `pop` of a missing or expired key returns `None` |
 
 With `FCS_TEST_REDIS_URL` set, the integration tests' `hs` fixture
 (`tests/integration/conftest.py`) also starts `TestHomeserver` with that Redis

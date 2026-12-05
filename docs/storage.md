@@ -65,9 +65,10 @@ listeners.
   failing with `database is locked`. Reads do not take the lock (WAL lets them
   run alongside a writer).
 - The lock is per `Database` object, so it only protects one process. A SQLite
-  deployment must run a single process. `fcs run` refuses `--workers > 1` with a
-  SQLite URL; when the server is mounted into a host app, keeping it to one
-  worker is the host's job.
+  deployment must run a single process. Nothing checks this: `fcs run` always
+  runs one process, and when the server is mounted into a host app (or several
+  `fcs run` processes share a file), keeping it to one process is the
+  operator's job.
 - In-memory SQLite (`sqlite+aiosqlite://` or `:memory:`) uses a `StaticPool` with
   one shared connection (otherwise every session would see a different empty
   database). Sessions then share a transaction, so `read()` also takes the write
@@ -241,6 +242,16 @@ giving it a negative position.
 Migrations are Alembic scripts in `storage/migrations/versions/`, numbered
 `0001` to `0007` (`file_template = %%(rev)s_%%(slug)s` in `alembic.ini`).
 
+| File | Changes |
+|---|---|
+| `0001_initial_schema.py` | `users`, `user_external_ids`, `devices`, `access_tokens`, `refresh_tokens`, `rooms`, `events`, `event_edges`, `event_auth`, `room_forward_extremities`, `current_state_events`, `room_memberships`, `stream_positions`, `remote_server_keys`. |
+| `0002_phase_1_tables.py` | `account_data`, `filters`, `media`, `receipts`, `room_aliases`, `event_txn_ids`; adds `events.replaces_state`. |
+| `0003_agent_runs.py` | `agent_runs`, `agent_pending_approvals`. |
+| `0004_federation_and_state_groups.py` | `federation_destinations`, `federation_inbound_txns`, `state_groups`; adds `events.state_group`, `events.soft_failed` and `rooms.current_state_group`. |
+| `0005_admin_api.py` | `admin_audit`, `blocked_rooms`. |
+| `0006_agent_run_active_time.py` | Adds `agent_runs.active_ms` (default `0`). |
+| `0007_forgotten_rooms.py` | `forgotten_rooms`. |
+
 At runtime the server does not use `alembic.ini`. `storage/migrate.py` builds a
 `Config` pointing at the migrations directory, passes an open connection through
 `config.attributes["connection"]`, and runs `command.upgrade` (or `downgrade`)
@@ -285,7 +296,7 @@ Never edit a migration that has been released; add a new one.
 
 ## Known limitations
 
-- SQLite is single-process only, and only `fcs run` checks it.
+- SQLite is single-process only, and nothing checks it.
 - Writers of one stream are serialised on Postgres by the stream row lock.
 - There is no pruning of `federation_inbound_txns`, state groups or old events.
 - The state group cache is per process and never invalidated (groups are

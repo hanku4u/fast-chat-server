@@ -11,8 +11,8 @@ and frontend teams build their own clients with `matrix-js-sdk`.
 - **LLM agents** defined in Python on top of Pydantic AI. They appear in rooms as
   ordinary users.
 
-Developer documentation, one page per part of the code, is in
-[`docs/`](docs/README.md). What is missing and planned next is in
+New here? Start with the [quick start](docs/quickstart.md). Developer
+documentation, one page per part of the code, is in [`docs/`](docs/README.md). What is missing and planned next is in
 [`docs/ROADMAP.md`](docs/ROADMAP.md); the original design and decisions log is
 [`docs/PLAN.md`](docs/PLAN.md).
 
@@ -23,7 +23,11 @@ Developer documentation, one page per part of the code, is in
 > [`docs/frontend-guide.md`](docs/frontend-guide.md) and the Vue example in
 > [`examples/vue-client`](examples/vue-client).
 
-## Try it
+## Quick start
+
+[`docs/quickstart.md`](docs/quickstart.md) gets you from nothing to chatting
+with an agent in a few minutes, three ways: the Docker demo, the demo from a
+checkout, or the server mounted in your own FastAPI app. The fastest:
 
 ```bash
 docker compose -f examples/demo/docker-compose.yml up --build
@@ -149,7 +153,8 @@ matrix.agents.register(helpdesk)  # before the app starts (before or after insta
 ## Running standalone
 
 ```bash
-pip install 'fast-chat-server[all]'
+# Not on PyPI yet: install from Git or a checkout.
+pip install 'fast-chat-server[all] @ git+https://github.com/hanku4u/fast-chat-server.git'
 export FCS_SERVER_NAME=eng.corp.example
 export FCS_DATABASE_URL=sqlite+aiosqlite:///./fcs.db
 export FCS_SIGNING_KEY_PATH=./signing.key
@@ -232,6 +237,7 @@ room or user ID. Main series:
 | `fcs_federation_pdus_sent_total`, `fcs_federation_edus_sent_total` | `destination` |
 | `fcs_federation_destination_backing_off` | `destination` (1 while deliveries fail) |
 | `fcs_agent_runs_total`, `fcs_agent_run_duration_seconds`, `fcs_agent_tokens_total` | `agent`, `status` / `kind` |
+| `fcs_agent_approval_requests_total` | `agent` (runs that paused for a human's approval) |
 
 With several worker processes, set `PROMETHEUS_MULTIPROC_DIR` to a shared,
 empty directory: every worker then serves the totals of all of them.
