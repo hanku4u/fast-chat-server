@@ -161,9 +161,8 @@ class FederationNetwork:
         self.servers: list[TestHomeserver] = []
 
     def homeserver(self, server_name: str, **kwargs: Any) -> TestHomeserver:
-        kwargs.setdefault(
-            "federation", {"mode": "open", "retry_initial_seconds": 0.05, "retry_max_seconds": 0.2}
-        )
+        defaults = {"mode": "open", "retry_initial_seconds": 0.05, "retry_max_seconds": 0.2}
+        kwargs["federation"] = {**defaults, **kwargs.get("federation", {})}
         hs = TestHomeserver(server_name=server_name, network=self, **kwargs)
         self.transport.routes[server_name] = httpx.ASGITransport(app=hs.app)
         self.servers.append(hs)

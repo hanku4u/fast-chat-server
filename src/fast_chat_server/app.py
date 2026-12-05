@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.routing import BaseRoute, Mount
 
 from fast_chat_server import __version__
+from fast_chat_server.api import admin as admin_api
 from fast_chat_server.api import fcs as fcs_api
 from fast_chat_server.api import keys as key_api
 from fast_chat_server.api import media as media_api
@@ -48,6 +49,7 @@ from fast_chat_server.bus import Bus, create_bus
 from fast_chat_server.core.signing import SigningKey, load_or_create_signing_key, sign_json
 from fast_chat_server.errors import install_error_handlers
 from fast_chat_server.federation.service import FederationService
+from fast_chat_server.services.admin import AdminService
 from fast_chat_server.services.auth import AuthService
 from fast_chat_server.services.ephemeral import TypingTracker, UserDataService
 from fast_chat_server.services.events import NEW_EVENTS_KEY, EventService
@@ -113,6 +115,7 @@ class MatrixServer:
         self.typing = TypingTracker(self)
         self.user_data = UserDataService(self)
         self.media = MediaService(self)
+        self.admin = AdminService(self)
         self._startup_hooks: list[Callable[[MatrixServer], Awaitable[None]]] = []
         self._shutdown_hooks: list[Callable[[MatrixServer], Awaitable[None]]] = []
         self._extra_fcs_routers: list[APIRouter] = []
@@ -324,6 +327,10 @@ class MatrixServer:
             (
                 f"{self._client_prefix}/_fcs/v1",
                 self._subapp("fast-chat-server extensions", fcs, cors_origins=client_cors),
+            ),
+            (
+                f"{self._client_prefix}/_fcs/admin/v1",
+                self._subapp("Admin API", admin_api.router, cors_origins=client_cors),
             ),
         ]
         if self.settings.federation.mode != "disabled":

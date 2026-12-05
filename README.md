@@ -189,6 +189,34 @@ order, once it is back, even across restarts.
 process for tests, including partitions between them (see
 `tests/integration/test_federation.py`).
 
+## Server administration
+
+Users in one of `auth.gitlab.admin_groups` (checked at each sign-in) can use the
+admin API at `{prefix}/_fcs/admin/v1` with their normal access token. Every
+change is recorded in an audit log.
+
+| Endpoint | What it does |
+| --- | --- |
+| `GET /server` | Version, backends, counts of users, rooms, events, media, failing federation links |
+| `GET /users?search=&deactivated=` | Local users (paged with `limit` and `from`) |
+| `GET /users/{user_id}` | Devices, GitLab identity, rooms |
+| `POST /users/{user_id}/deactivate` | Revoke all tokens, leave all rooms (`{"leave_rooms": false}` to keep them); signing in again is refused even if GitLab allows it |
+| `POST /users/{user_id}/reactivate` | Allow signing in again |
+| `POST /users/{user_id}/logout` | Revoke every token of the user |
+| `GET /rooms?search=` | Rooms with name, alias, members and block status |
+| `GET /rooms/{room_id}` | Members, aliases, full current state |
+| `POST /rooms/{room_id}/shutdown` | Every local member leaves, aliases and directory entry are removed, and local users can no longer join or be invited (`{"reason": "..."}`) |
+| `POST /rooms/{room_id}/unblock` | Lift the block (nobody is rejoined) |
+| `GET /media?user_id=&quarantined=` | Uploaded media |
+| `POST /media/{media_id}/quarantine`, `/unquarantine` | Hide or restore a file |
+| `DELETE /media/{media_id}` | Delete the file |
+| `GET /federation/destinations` | Per-server delivery status: failures, backoff, stream lag |
+| `POST /federation/destinations/{server}/retry` | Retry a server now instead of waiting for the backoff |
+| `GET /audit?target=` | Who changed what, newest first |
+
+Admin status itself is managed in GitLab, not through this API. A shutdown
+only affects this server's users: members on other servers stay in the room.
+
 ## Known limitations of the prototype
 
 - Federation: history from before you joined a room on another server is
