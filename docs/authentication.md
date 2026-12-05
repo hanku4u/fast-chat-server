@@ -1,0 +1,338 @@
+# Authentication
+
+This document describes how users sign in, how accounts are created, and how
+access tokens, refresh tokens and devices work. The code lives in:
+
+| File | Contents |
+|---|---|
+| `src/fast_chat_server/services/sso.py` | GitLab OpenID Connect flow (`SsoService`), `group_matches` |
+| `src/fast_chat_server/services/auth.py` | Accounts, devices, access/refresh/login tokens (`AuthService`, `Requester`) |
+| `src/fast_chat_server/api/client/auth.py` | `/login`, `/refresh`, `/logout`, `/account/whoami` |
+| `src/fast_chat_server/api/fcs.py` | The SSO callback route `/_fcs/v1/sso/callback` |
+| `src/fast_chat_server/api/deps.py` | Token extraction and the `Auth` dependency |
+| `src/fast_chat_server/testing/mock_oidc.py` | A fake GitLab OIDC provider for tests and local development |
+
+There are no passwords. The only way to get an account and a token is GitLab
+SSO followed by `m.login.token`.
+
+## Overview of the login flow
+
+```
+client                         homeserver                              GitLab
+  | GET {prefix}/_matrix/client/v3/login/sso/redirect?redirectUrl=U         |
+  |------------------------------>| check U against allowlist               |
+  |                               | store state, nonce, PKCE verifier       |
+  |<--- 302 to authorization_endpoint (code + PKCE S256) -------------------|
+  |------------------------------------------------------------------------>|
+  |<--- 302 to {prefix}/_fcs/v1/sso/callback?code=..&state=.. --------------|
+  |------------------------------>| exchange code at token_endpoint ------->|
+  |                               | verify ID token, check groups           |
+  |                               | provision user, create login token      |
+  |<--- 302 to U?loginToken=T ----|                                         |
+  | POST /v3/login {type: m.login.token, token: T}                          |
+  |------------------------------>| consume T, issue access token           |
+```
+
+The SSO part is standard OpenID Connect and works with any provider that
+publishes `/.well-known/openid-configuration`. The GitLab-specific parts are the
+claim names: `nickname` and `groups_direct` in the ID token, and `groups` in the
+userinfo response.
+
+## SSO with GitLab (`services/sso.py`)
+
+### Enabling SSO
+
+`SsoService.enabled` is true when both `auth.gitlab.issuer` and
+`auth.gitlab.client_id` are set. When it is false, `GET /v3/login` does not
+advertise `m.login.sso`, and starting the flow returns
+`400 M_UNRECOGNIZED "SSO is not configured"`.
+
+The client secret is read from `auth.gitlab.client_secret` if set, otherwise from
+the file `auth.gitlab.client_secret_file` (whitespace stripped). If neither is
+set an empty string is sent. The file is read on every token exchange, so it can
+be rotated without a restart.
+
+Register the GitLab application with scopes `openid profile email` and the
+redirect URI returned by `SsoService.callback_url`:
+
+```
+{client_base_url}/_fcs/v1/sso/callback
+```
+
+`client_base_url` is `public_baseurl` if it is set, otherwise
+`https://{server_name}{client_prefix}`. Set `public_baseurl` when the server is
+reached over another host, port or scheme (for example `http://localhost:8008`
+in the Docker Compose stack).
+
+### Step 1: redirect (`SsoService.start`)
+
+`GET /v3/login/sso/redirect?redirectUrl=...` (and
+`/v3/login/sso/redirect/{idp_id}`, where `idp_id` must be `gitlab`, otherwise
+`404 M_NOT_FOUND`):
+
+1. Checks `redirectUrl` against `auth.sso_redirect_allowlist` (see below).
+2. Generates a random `state`, `nonce` and PKCE `code_verifier`, and computes the
+   S256 `code_challenge`.
+3. Stores `{redirect_url, nonce, verifier}` in the bus cache under
+   `sso_state:{state}` with a TTL of 10 minutes (`STATE_TTL_MS`).
+4. Fetches the provider metadata (cached in memory for one hour,
+   `METADATA_TTL_S`) and returns a `302` to `authorization_endpoint` with
+   `response_type=code`, `scope=openid profile email`, `state`, `nonce` and the
+   PKCE parameters.
+
+### Step 2: callback (`SsoService.finish`)
+
+`GET {prefix}/_fcs/v1/sso/callback?code=...&state=...`:
+
+1. Looks up `sso_state:{state}` in the bus cache. If it is missing or expired:
+   `400 M_FORBIDDEN "Unknown or expired SSO session"`. The entry is deleted, so a
+   state can only be used once.
+2. Exchanges the code at `token_endpoint` (`grant_type=authorization_code`,
+   `client_id`, `client_secret`, `redirect_uri`, `code_verifier`). Any non-200
+   response gives `403 M_FORBIDDEN`.
+3. Verifies the ID token: signature against the provider JWKS (RS256 or ES256;
+   on failure the JWKS is refetched once to handle key rotation), and the
+   claims `iss` (from metadata, falling back to the configured issuer), `aud`
+   (= `client_id`), `exp`, `nonce` (must match the stored nonce) and `sub`.
+   Failures give `403 M_FORBIDDEN "Invalid ID token: ..."`.
+4. Collects the user's groups (see next section) and applies `allowed_groups`.
+5. Computes `is_admin` from `admin_groups`.
+6. Provisions the user (`AuthService.provision_user`) and creates a login token.
+7. Returns a `302` to `redirectUrl?loginToken=...` (existing query parameters of
+   the redirect URL are kept).
+
+Errors in the callback are returned as Matrix JSON errors to the browser; the
+user is not redirected back to the client in that case.
+
+### Groups: `groups_direct` and inherited groups
+
+By default the groups come only from the ID token claim `groups_direct`. In
+GitLab this lists groups the user is a *direct* member of. A user who is a
+member of `eng` only (and inherits access to `eng/platform`) has
+`groups_direct = ["eng"]`.
+
+With `auth.gitlab.include_inherited_groups = true`, and if the metadata has a
+`userinfo_endpoint`, the server also calls the userinfo endpoint with the OAuth
+access token and appends its `groups` claim. If that request does not return 200
+it is ignored silently, and only `groups_direct` is used.
+
+### `allowed_groups`, `admin_groups` and `group_matches`
+
+```python
+def group_matches(group: str, configured: list[str]) -> bool:
+    return any(group == c or group.startswith(c.rstrip("/") + "/") for c in configured)
+```
+
+A configured group matches itself and all its subgroups: `eng` matches a user
+group `eng` or `eng/platform`, but not `engineering`. It does not work the other
+way: configuring `eng/platform` does not admit a user whose only group is `eng`.
+
+- `allowed_groups`: if non-empty, at least one of the user's groups must match,
+  otherwise `403 M_FORBIDDEN "You are not in a GitLab group with access to this
+  server"`. If empty, anyone who can sign in to GitLab gets an account.
+- `admin_groups`: if any of the user's groups matches, the user is a server
+  admin (see [`admin.md`](admin.md)). An empty list means no admins.
+
+### Redirect allowlist
+
+`SsoService.check_redirect_url` accepts `redirectUrl` if it equals an entry of
+`auth.sso_redirect_allowlist` or matches it with `fnmatch.fnmatchcase`
+(case-sensitive shell-style patterns: `*`, `?`, `[...]`). Otherwise the result
+is `400 M_FORBIDDEN`. The default allowlist is empty, so SSO is unusable until
+you configure it.
+
+`*` matches any characters, including `/`, `.` and `?`. Always end the host part
+before the wildcard: `https://chat.eng.corp.example/*` is safe,
+`https://chat.eng.corp.example*` also matches `https://chat.eng.corp.example.evil.test/`.
+
+### Login tokens
+
+`AuthService.create_login_token` makes a random token `fcsl_<random>` and stores
+`login_token:{sha256(token)} -> user_id` in the bus cache for 2 minutes
+(`LOGIN_TOKEN_TTL_MS`). `consume_login_token` reads and deletes the entry, so a
+token works once. A missing or expired token gives `403 M_FORBIDDEN`.
+
+SSO state and login tokens live in the bus cache. With several worker processes
+the bus must be Redis or Dragonfly, otherwise the callback or the login can land
+on a process that does not have the entry (see [`bus.md`](bus.md)).
+
+## Accounts (`AuthService.provision_user`)
+
+Users are keyed by their external identity, not by username. The table
+`user_external_ids` maps `(provider, subject)` (here `("gitlab", sub)`, GitLab's
+immutable user ID) to a Matrix user ID.
+
+- **Known identity:** if the user is deactivated, the callback fails with
+  `403 M_USER_DEACTIVATED`. Otherwise `is_admin` is overwritten with the value
+  computed at this login, and the existing user ID is returned. Display name and
+  user ID are not updated.
+- **New identity:** the localpart is derived from the `nickname` claim, falling
+  back to `preferred_username`, then `sub`. `normalize_localpart`
+  (`core/ids.py`) lowercases it and replaces every character outside
+  `[a-z0-9._=\-/+]` with `_`. If `@localpart:server_name` is taken, `-2`, `-3`,
+  ... is appended until it is free. The display name is the `name` claim, or the
+  localpart. A renamed GitLab user keeps the old Matrix ID.
+
+`ensure_local_user` creates local users without an external identity (used for
+agents). It does not change existing users.
+
+## Access tokens, refresh tokens and devices
+
+### Storage
+
+Tokens are random strings with a prefix: `fcs_` (access), `fcsr_` (refresh),
+`fcsl_` (login). Only the SHA-256 hex digest (`hash_token`) is stored, in
+`access_tokens.token_hash` and `refresh_tokens.token_hash`.
+
+### Login (`POST /v3/login`)
+
+Only `type: m.login.token` is accepted; anything else gives `400 M_UNKNOWN`.
+`AuthService.issue_tokens`:
+
+- Uses `device_id` from the body, or generates a random 10-character
+  upper-case ID. A new device row is created if needed;
+  `initial_device_display_name` sets or updates its display name.
+- If the body has `"refresh_token": true`, creates a refresh token and an access
+  token that expires after `auth.access_token_lifetime_seconds` (default 3600).
+  The response includes `refresh_token` and `expires_in_ms`.
+- Without it, the access token has **no expiry** (`expires_ts` is NULL). It stays
+  valid until logout, device deletion, admin logout or deactivation.
+
+The response has `user_id`, `device_id`, `access_token`, `home_server` and
+`well_known.m.homeserver.base_url`, plus the refresh fields when requested.
+
+### Authenticating requests
+
+`api/deps.py` takes the token from `Authorization: Bearer ...` or, deprecated,
+the `access_token` query parameter. `AuthService.authenticate` then:
+
+| Condition | Result |
+|---|---|
+| No token | `401 M_MISSING_TOKEN` |
+| Unknown hash | `401 M_UNKNOWN_TOKEN` |
+| `expires_ts` in the past | `401 M_UNKNOWN_TOKEN` with `soft_logout: true` |
+| User deactivated | `401 M_UNKNOWN_TOKEN "Account has been deactivated"` |
+
+On success it returns a `Requester(user_id, device_id, token_id, is_admin)`.
+`is_admin` is read from the `users` row on every request.
+
+### Refresh (`POST /v3/refresh`)
+
+`AuthService.refresh` implements rotation with reuse detection:
+
+1. Look up the refresh token. Unknown: `401 M_UNKNOWN_TOKEN`.
+2. If it has already been exchanged (`next_token_id` is set), assume theft:
+   delete every access and refresh token of that user's device and return
+   `401 M_UNKNOWN_TOKEN "Refresh token already used"`. The device row itself
+   stays.
+3. If the user is deactivated: `401 M_UNKNOWN_TOKEN`.
+4. Otherwise issue a new access/refresh pair for the same device, set the old
+   token's `next_token_id`, and delete the access tokens that were issued with
+   the old refresh token.
+
+The response contains `access_token`, `refresh_token` and `expires_in_ms`.
+
+### Logout and devices
+
+| Endpoint | Effect |
+|---|---|
+| `POST /v3/logout` | `delete_device`: deletes the current device and all its access and refresh tokens |
+| `POST /v3/logout/all` | `logout_all`: deletes all of the user's access tokens, refresh tokens and devices |
+| `DELETE /v3/devices/{device_id}` | `delete_device`; no user-interactive auth (the access token is the proof) |
+| `GET /v3/account/whoami` | `{user_id, device_id, is_guest: false}` |
+
+Admins can also log users out and deactivate them; see [`admin.md`](admin.md).
+
+## What is checked when
+
+| Check | When |
+|---|---|
+| Redirect URL allowlist | Start of SSO |
+| ID token signature and claims | SSO callback |
+| `allowed_groups` | SSO callback only |
+| `admin_groups` (sets `users.is_admin`) | SSO callback only |
+| Deactivated flag | SSO callback, every authenticated request, refresh |
+| Access token expiry | Every authenticated request (only tokens issued with refresh) |
+
+Consequences:
+
+- Group membership is evaluated only at login. Removing someone from the
+  allowed group in GitLab does not end their sessions. Without refresh tokens
+  their access tokens never expire. Use the admin API (logout or deactivate) to
+  cut access immediately.
+- Admin status follows the same rule: it is granted or removed at the next SSO
+  login, and stays in force for existing tokens until then.
+- A deactivated user can still complete GitLab sign-in, but provisioning fails,
+  so no login token is created.
+
+## Mock GitLab (`testing/mock_oidc.py`)
+
+`create_mock_oidc_app(issuer, users=..., client_id="fcs", client_secret="secret",
+browser_url=None)` returns a FastAPI app that behaves like GitLab's OIDC
+endpoints:
+
+| Path | Behaviour |
+|---|---|
+| `/.well-known/openid-configuration` | Discovery. `authorization_endpoint` uses `browser_url`; the others use `issuer` |
+| `/oauth/discovery/keys` | JWKS with one generated RSA key (`kid: mock-1`) |
+| `/oauth/authorize` | Signs in the user named in `login_hint`; without it, shows an HTML page listing users |
+| `/oauth/token` | Checks client credentials, code, `redirect_uri` and PKCE; returns an RS256 ID token with `nickname`, `preferred_username`, `name`, `email`, `groups_direct` |
+| `/oauth/userinfo` | Returns `sub`, `nickname`, `name`, `groups` (the same list as `groups_direct`) |
+
+There are no passwords. Codes and access tokens are kept in memory. The default
+users are:
+
+| Username | Name | Groups | `sub` |
+|---|---|---|---|
+| `alice` | Alice Anders | `eng`, `eng/platform` | 1001 |
+| `bob` | Bob Brown | `eng` | 1002 |
+| `carol` | Carol Chen | `sales` | 1003 |
+| `admin` | Chat Admin | `eng`, `eng/chat-admins` | 1004 |
+
+`fcs mock-oidc` runs it (see [`configuration.md`](configuration.md)). In
+`docker-compose.yml` the `mock-gitlab` service runs with
+`--issuer http://mock-gitlab:9000 --browser-url http://localhost:9000`: the
+homeserver reaches it over the Compose network, while browsers are sent to
+`localhost:9000`. The homeserver is configured with `allowed_groups=["eng"]` and
+`admin_groups=["eng/chat-admins"]`, so `alice` and `bob` can log in, `admin` is a
+server admin, and `carol` is rejected.
+
+The mock does not check `redirect_uri` against a registered value, and the
+userinfo endpoint does not model GitLab's inherited memberships. It is for
+development only.
+
+## Settings
+
+All under `auth` (`AuthSettings`) and `auth.gitlab` (`GitLabSettings`) in
+`settings.py`. Environment variables use `FCS_AUTH__...` and
+`FCS_AUTH__GITLAB__...`.
+
+| Setting | Type | Default | Meaning |
+|---|---|---|---|
+| `auth.provider` | `"gitlab"` | `"gitlab"` | Only value supported |
+| `auth.sso_redirect_allowlist` | `list[str]` | `[]` | Allowed `redirectUrl` values or `fnmatch` patterns |
+| `auth.access_token_lifetime_seconds` | `int` | `3600` | Lifetime of access tokens issued with a refresh token |
+| `auth.gitlab.issuer` | `str \| None` | `None` | OIDC issuer URL, e.g. `https://gitlab.corp.example` |
+| `auth.gitlab.client_id` | `str \| None` | `None` | OAuth application ID |
+| `auth.gitlab.client_secret` | `SecretStr \| None` | `None` | OAuth secret (takes precedence over the file) |
+| `auth.gitlab.client_secret_file` | `Path \| None` | `None` | File holding the secret |
+| `auth.gitlab.allowed_groups` | `list[str]` | `[]` | Groups (and subgroups) allowed to log in; empty = everyone |
+| `auth.gitlab.admin_groups` | `list[str]` | `[]` | Groups (and subgroups) whose members are server admins |
+| `auth.gitlab.include_inherited_groups` | `bool` | `False` | Also read `groups` from the userinfo endpoint |
+
+## Tests
+
+- `tests/integration/test_login.py`: advertised flows, user creation and stable
+  user ID across logins, `allowed_groups` rejection (`carol`), admin group,
+  redirect allowlist, single-use login tokens, bad callback state, missing and
+  unknown tokens, unsupported login types, refresh rotation and reuse
+  detection, logout, `/_fcs/v1/server`.
+- `tests/integration/test_admin.py::test_users`: deactivation blocks tokens and
+  later SSO logins; reactivation; admin logout.
+- `tests/unit/core/test_core_misc.py::test_normalize_localpart`.
+- The tests use `TestHomeserver` (`testing/harness.py`), which runs the mock
+  provider in-process with `allowed_groups=["eng"]`,
+  `admin_groups=["eng/chat-admins"]` and redirect allowlist `https://ui.test/*`.
+  `TestHomeserver.login(username, refresh=...)` drives the full browser flow.
+
+`include_inherited_groups` has no test.
