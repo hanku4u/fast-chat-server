@@ -52,7 +52,7 @@ async function join(idOrAlias: string): Promise<void> {
 </script>
 
 <template>
-  <ModalDialog title="Explore rooms" wide @close="emit('close')">
+  <ModalDialog title="Explore rooms and spaces" wide @close="emit('close')">
     <form class="row join-by" @submit.prevent="join(address.trim())">
       <input v-model="address" placeholder="Join by address or ID: #room:other.server or !id:server" />
       <button class="primary" :disabled="!address.trim() || !!joining">Join</button>
@@ -60,14 +60,14 @@ async function join(idOrAlias: string): Promise<void> {
     <p class="small muted">
       Rooms on other department servers can be joined by their address (federation must allow that server).
     </p>
-    <input v-model="search" placeholder="Search public rooms on this server" style="width: 100%" />
+    <input v-model="search" placeholder="Search public rooms and spaces on this server" style="width: 100%" />
     <p v-if="loading" class="muted">Loading…</p>
     <p v-else-if="!rooms.length" class="muted">No public rooms{{ search ? " match" : " yet" }}.</p>
     <ul class="rooms">
       <li v-for="r in rooms" :key="r.room_id" class="row">
-        <UserAvatar :name="r.name ?? r.room_id" :mxc="r.avatar_url" :size="36" />
+        <UserAvatar :name="r.name ?? r.room_id" :mxc="r.avatar_url" :size="36" :square="r.room_type === 'm.space'" :class="{ 'space-avatar': r.room_type === 'm.space' }" />
         <div class="info">
-          <div><b>{{ r.name ?? r.canonical_alias ?? r.room_id }}</b> <span class="small muted mono">{{ r.canonical_alias }}</span></div>
+          <div><b>{{ r.name ?? r.canonical_alias ?? r.room_id }}</b> <span v-if="r.room_type === 'm.space'" class="badge">space</span> <span class="small muted mono">{{ r.canonical_alias }}</span></div>
           <div class="small muted">{{ r.num_joined_members }} members<template v-if="r.topic"> · {{ r.topic }}</template></div>
         </div>
         <button v-if="joined(r.room_id)" @click="openRoom(r.room_id); emit('close')">Open</button>
@@ -82,4 +82,5 @@ async function join(idOrAlias: string): Promise<void> {
 .rooms { list-style: none; padding: 0; margin: 0.5rem 0 0; }
 .rooms li { padding: 0.5rem 0; border-bottom: 1px solid var(--border); }
 .info { flex: 1; min-width: 0; }
+.rooms .space-avatar { border-radius: 10px; }
 </style>

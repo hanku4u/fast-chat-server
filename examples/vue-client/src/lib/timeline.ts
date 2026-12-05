@@ -76,6 +76,7 @@ const STATE_TYPES = new Set<string>([
   EventType.RoomJoinRules,
   EventType.RoomPowerLevels,
   EventType.RoomAvatar,
+  EventType.SpaceParent,
 ]);
 
 export function relation(event: MatrixEvent): Record<string, any> | undefined {
@@ -136,8 +137,19 @@ function stateText(event: MatrixEvent, room: Room): string | null {
       return `${who} set the topic: ${content.topic ?? ""}`;
     case EventType.RoomCanonicalAlias:
       return content.alias ? `${who} set the address ${content.alias}` : `${who} removed the room address`;
-    case EventType.RoomJoinRules:
+    case EventType.RoomJoinRules: {
+      if (content.join_rule === "restricted" || content.join_rule === "knock_restricted") {
+        const spaceId = (content.allow ?? []).find((a: { room_id?: string }) => a?.room_id)?.room_id;
+        const space = spaceId ? room.client.getRoom(spaceId)?.name : undefined;
+        return `${who} let members of ${space ?? "its space"} join without an invite`;
+      }
       return `${who} made the room ${content.join_rule === "public" ? "public" : "invite only"}`;
+    }
+    case EventType.SpaceParent: {
+      const space = room.client.getRoom(event.getStateKey()!)?.name ?? "a space";
+      if (Array.isArray(content.via) && content.via.length) return `${who} added the room to ${space}`;
+      return Array.isArray(prev.via) && prev.via.length ? `${who} removed the room from ${space}` : null;
+    }
     case EventType.RoomPowerLevels:
       return `${who} changed permissions`;
     case EventType.RoomAvatar:

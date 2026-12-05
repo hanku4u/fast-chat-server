@@ -113,6 +113,7 @@ SDK's events; making the client itself reactive is slow and breaks the SDK.
 | Users | profiles (`setDisplayName`, `setAvatarUrl`), user directory search, account data (global and per room) |
 | Devices | `getDevices`, `setDeviceDetails`, `deleteDevice` (no user-interactive auth), `logout` |
 | Media | `uploadContent` (limit from `getMediaConfig()`, optionally a per-user quota; both give 413 `M_TOO_LARGE`); download with **authenticated** media (`mxcUrlToHttp(..., useAuthentication=true)` and an `Authorization` header) |
+| Spaces | `createRoom` with `creation_content: {type: "m.space"}`, `m.space.child` / `m.space.parent` state, the `restricted` join rule, `getRoomHierarchy` |
 | Directory | `getRoomIdForAlias`, `createAlias`, `deleteAlias`, `publicRooms` (with `generic_search_term`), `setRoomDirectoryVisibility` (needs the power level for `m.room.canonical_alias`, 50 by default) |
 | Discovery | `/.well-known/matrix/client`, `/versions`, `/capabilities` |
 
@@ -122,7 +123,8 @@ users, and only once they have signed in.
 
 Not available yet: end-to-end encryption (disabled by policy; `m.room.encryption`
 is rejected), push notifications, server-side relation aggregation (`/relations`,
-`/threads`, bundled edits and reactions), spaces, Sliding Sync, server-side
+`/threads`, bundled edits and reactions), the hierarchy of spaces on other
+servers (federated `/hierarchy`), Sliding Sync, server-side
 search (`/search`), room upgrades, knocking, thumbnails (the thumbnail endpoint
 returns the original file) and URL previews. Presence always reports
 `offline`. `publicRooms` returns one page (`limit`), with no `next_batch`.

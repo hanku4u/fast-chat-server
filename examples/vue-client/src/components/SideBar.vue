@@ -20,6 +20,18 @@ import {
   view,
 } from "../lib/store";
 import { config, errorText, logout, me, serverOf, track } from "../lib/session";
+import {
+  addToSpace,
+  canManageRooms,
+  currentSpace,
+  inCurrentView,
+  isSpace,
+  moveInSpace,
+  openSpace,
+  removeFromSpace,
+  spaceRooms,
+  spaces,
+} from "../lib/spaces";
 import { cycleTheme, themeChoice, themeIcon, themeLabel } from "../lib/theme";
 import { lastActivity, unreadCount } from "../lib/timeline";
 
@@ -38,27 +50,60 @@ interface Entry {
 const lists = computed(() => {
   track();
   const needle = filter.value.trim().toLowerCase();
-  const entries: Entry[] = c
-    .getRooms()
-    .filter((r) => ["join", "invite"].includes(r.getMyMembership()))
-    .filter((r) => !needle || r.name.toLowerCase().includes(needle))
+  const space = currentSpace.value;
+  const matches = (name: string) => !needle || name.toLowerCase().includes(needle);
+  const entry = (room: Room): Entry => ({
+    room,
+    unread: room.getMyMembership() === "join" ? unreadCount(room, c.getUserId()!) : 0,
+    remote: serverOf(room.roomId) !== serverOf(c.getUserId()!),
+  });
+  const mine = c.getRooms().filter((r) => ["join", "invite"].includes(r.getMyMembership()) && matches(r.name));
+  // Invites to spaces show in Home; invites to a space's rooms show in that space.
+  const invites = mine
+    .filter((r) => r.getMyMembership() === "invite" && (space ? inCurrentView(r) : isSpace(r) || inCurrentView(r)))
+    .map(entry);
+  if (space) {
+    // The space's rooms in its order; rooms not joined yet come from the hierarchy.
+    const rooms: Entry[] = [];
+    const browse: { roomId: string; name: string; topic?: string; members: number }[] = [];
+    for (const child of spaceRooms(space)) {
+      const membership = child.room?.getMyMembership();
+      if (child.room && membership === "join") {
+        if (matches(child.room.name)) rooms.push(entry(child.room));
+      } else if (membership !== "invite" && child.summary && child.summary.room_type !== "m.space") {
+        const name = child.summary.name ?? child.summary.canonical_alias ?? child.roomId;
+        if (matches(name)) browse.push({ roomId: child.roomId, name, topic: child.summary.topic, members: child.summary.num_joined_members });
+      }
+    }
+    return { invites, rooms, browse, direct: [] as Entry[] };
+  }
+  const joined = mine
+    .filter((r) => r.getMyMembership() === "join" && inCurrentView(r))
     .sort((a, b) => lastActivity(b) - lastActivity(a))
-    .map((room) => ({
-      room,
-      unread: room.getMyMembership() === "join" ? unreadCount(room, c.getUserId()!) : 0,
-      remote: serverOf(room.roomId) !== serverOf(c.getUserId()!),
-    }));
+    .map(entry);
   return {
-    invites: entries.filter((e) => e.room.getMyMembership() === "invite"),
-    rooms: entries.filter((e) => e.room.getMyMembership() === "join" && !isDirect(e.room)),
-    direct: entries.filter((e) => e.room.getMyMembership() === "join" && isDirect(e.room)),
+    invites,
+    rooms: joined.filter((e) => !isDirect(e.room)),
+    browse: [],
+    direct: joined.filter((e) => isDirect(e.room)),
   };
 });
 
+async function joinChild(roomId: string): Promise<void> {
+  try {
+    await c.joinRoom(roomId, { viaServers: [serverOf(roomId)] });
+    openRoom(roomId);
+  } catch (e) {
+    notify(`Couldn't join: ${errorText(e)}`, true);
+  }
+}
+
 async function accept(room: Room): Promise<void> {
   try {
+    const spaceInvite = isSpace(room);
     await c.joinRoom(room.roomId);
-    openRoom(room.roomId);
+    if (spaceInvite) openSpace(room.roomId);
+    else openRoom(room.roomId);
   } catch (e) {
     notify(`Couldn't join: ${errorText(e)}`, true);
   }
@@ -105,11 +150,56 @@ function roomMenu(e: Entry, direct: boolean): MenuItem[] {
         () => notify("Couldn't copy", true),
       ),
   });
+  const space = currentSpace.value;
+  if (space && !direct && canManageRooms(space)) {
+    const ids = spaceRooms(space).map((ch) => ch.roomId);
+    const at = ids.indexOf(room.roomId);
+    const act = (p: Promise<unknown>) => void p.catch((err) => notify(errorText(err), true));
+    if (at > 0) items.push({ label: "Move up", icon: "↑", separator: true, action: () => act(moveInSpace(space, room.roomId, -1)) });
+    if (at >= 0 && at < ids.length - 1) items.push({ label: "Move down", icon: "↓", separator: at === 0, action: () => act(moveInSpace(space, room.roomId, 1)) });
+    items.push({
+      label: `Remove from ${space.name}`,
+      icon: "⊖",
+      separator: at <= 0 && ids.length < 2,
+      action: () => act(removeFromSpace(space.roomId, room.roomId).then(() => notify(`Removed ${room.name} from ${space.name}; it's in Home now`))),
+    });
+  } else if (!space && !direct) {
+    spaces.value.filter(canManageRooms).slice(0, 3).forEach((s, i) =>
+      items.push({
+        label: `Add to ${s.name}`,
+        icon: "⊕",
+        separator: i === 0,
+        action: () => void addToSpace(s.roomId, room.roomId).then(() => notify(`Added ${room.name} to ${s.name}`), (err) => notify(errorText(err), true)),
+      }),
+    );
+  }
   items.push({ label: direct ? "Leave conversation" : "Leave room", icon: "⇥", danger: true, separator: true, action: () => void leaveRoom(room) });
   if (adminInfo.value && !direct) {
     items.push({ label: "Delete room", icon: "🗑", danger: true, action: () => openRoomDialog("settings", room.roomId, "danger") });
   }
   return items;
+}
+
+// The space's menu, from its name in the header.
+function openSpaceMenu(event: MouseEvent): void {
+  const space = currentSpace.value;
+  if (!space) return;
+  const r = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  const items: MenuItem[] = [];
+  if (canInvite(space)) items.push({ label: "Invite people", icon: "＋", action: () => openRoomDialog("invite", space.roomId) });
+  if (canManageRooms(space)) {
+    items.push({ label: "Create a room", icon: "#", action: () => (dialog.value = "create") });
+    items.push({ label: "Add existing rooms", icon: "⊕", action: () => openRoomDialog("settings", space.roomId, "rooms") });
+  }
+  items.push({ label: "Space settings", icon: "⚙", action: () => openRoomDialog("settings", space.roomId) });
+  items.push({
+    label: "Leave space",
+    icon: "⇥",
+    danger: true,
+    separator: true,
+    action: () => void leaveRoom(space).then((left) => left && openSpace(null)),
+  });
+  menu.value = { x: r.left + 8, y: r.bottom + 4, items };
 }
 
 function openMenu(event: MouseEvent, e: Entry, direct = false): void {
@@ -125,7 +215,11 @@ function openMenu(event: MouseEvent, e: Entry, direct = false): void {
 
 <template>
   <aside class="sidebar">
-    <header class="brand">
+    <button v-if="currentSpace" class="brand space-header" :aria-label="`${currentSpace.name} menu`" @click="openSpaceMenu">
+      <span class="title">{{ currentSpace.name }}</span>
+      <span class="chevron" aria-hidden="true">⌄</span>
+    </button>
+    <header v-else class="brand">
       <div class="brand-text">
         <div class="title">{{ config.brand }}</div>
         <div v-if="config.brand !== serverOf(c.getUserId()!)" class="server">{{ serverOf(c.getUserId()!) }}</div>
@@ -133,21 +227,24 @@ function openMenu(event: MouseEvent, e: Entry, direct = false): void {
     </header>
 
     <div class="search">
-      <input v-model="filter" placeholder="Find a room" aria-label="Filter rooms" />
+      <input v-model="filter" :placeholder="currentSpace ? `Find a room in ${currentSpace.name}` : 'Find a room'" aria-label="Filter rooms" />
     </div>
 
     <nav class="lists">
-      <a href="#" class="item nav" @click.prevent="dialog = 'explore'">
+      <a v-if="currentSpace" href="#" class="item nav" :class="{ active: !currentRoomId && view === 'chat' }" @click.prevent="openRoom(null)">
+        <span class="glyph">☰</span><span class="name">Browse rooms</span>
+      </a>
+      <a v-else href="#" class="item nav" @click.prevent="dialog = 'explore'">
         <span class="glyph">🧭</span><span class="name">Explore rooms</span>
       </a>
-      <a v-if="adminInfo" href="#" class="item nav" :class="{ active: view === 'admin' }" @click.prevent="view = 'admin'">
+      <a v-if="adminInfo && !currentSpace" href="#" class="item nav" :class="{ active: view === 'admin' }" @click.prevent="view = 'admin'">
         <span class="glyph">🛡</span><span class="name">Server admin</span>
       </a>
 
       <template v-if="lists.invites.length">
         <h3><span>Invites</span></h3>
         <div v-for="e in lists.invites" :key="e.room.roomId" class="invite">
-          <div class="invite-name">{{ e.room.name }}</div>
+          <div class="invite-name">{{ e.room.name }} <span v-if="isSpace(e.room)" class="badge">space</span></div>
           <div class="small">from {{ inviter(e.room) }} <span v-if="e.remote" class="badge">remote</span></div>
           <div class="row">
             <button class="primary" @click="accept(e.room)">Accept</button>
@@ -158,9 +255,17 @@ function openMenu(event: MouseEvent, e: Entry, direct = false): void {
 
       <h3>
         <span>Rooms</span>
-        <button class="icon add" aria-label="Create a room" title="Create a room" @click="dialog = 'create'">＋</button>
+        <button
+          v-if="!currentSpace || canManageRooms(currentSpace)"
+          class="icon add"
+          aria-label="Create a room"
+          title="Create a room"
+          @click="dialog = 'create'"
+        >＋</button>
       </h3>
-      <p v-if="!lists.rooms.length" class="none">No rooms yet. Create one, or explore public rooms.</p>
+      <p v-if="!lists.rooms.length && !lists.browse.length" class="none">
+        {{ currentSpace ? "No rooms in this space yet." : "No rooms yet. Create one, or explore public rooms." }}
+      </p>
       <div v-for="e in lists.rooms" :key="e.room.roomId" class="entry" @contextmenu.prevent="openMenu($event, e)">
         <a
           href="#"
@@ -176,7 +281,20 @@ function openMenu(event: MouseEvent, e: Entry, direct = false): void {
         </a>
         <button class="icon more" :aria-label="`Options for ${e.room.name}`" title="Room options" @click.stop="openMenu($event, e)">⋯</button>
       </div>
+      <a
+        v-for="b in lists.browse"
+        :key="b.roomId"
+        href="#"
+        class="item not-joined"
+        :title="`${b.topic ? b.topic + ' · ' : ''}${b.members} ${b.members === 1 ? 'member' : 'members'}. Click to join.`"
+        @click.prevent="joinChild(b.roomId)"
+      >
+        <span class="glyph hash">#</span>
+        <span class="name">{{ b.name }}</span>
+        <span class="join-hint">Join</span>
+      </a>
 
+      <template v-if="!currentSpace">
       <h3>
         <span>Direct messages</span>
         <button class="icon add" aria-label="Start a chat" title="Start a chat" @click="dialog = 'dm'">＋</button>
@@ -211,6 +329,7 @@ function openMenu(event: MouseEvent, e: Entry, direct = false): void {
           <span class="badge agent">agent</span>
         </a>
       </template>
+      </template>
     </nav>
 
     <div class="me">
@@ -236,6 +355,13 @@ function openMenu(event: MouseEvent, e: Entry, direct = false): void {
 .brand-text { min-width: 0; }
 .title { color: var(--sidebar-strong); font-weight: 700; font-size: 0.95rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .server { font-size: 0.72rem; }
+.space-header { width: 100%; border: none; border-radius: 0; background: none; justify-content: space-between; gap: 0.5rem; text-align: left; }
+.space-header:hover:not(:disabled) { background: var(--sidebar-hover); }
+.chevron { color: var(--sidebar-strong); font-size: 1.1rem; line-height: 1; margin-top: -0.3rem; }
+.not-joined { opacity: 0.6; }
+.not-joined:hover { opacity: 1; }
+.join-hint { display: none; font-size: 0.72rem; font-weight: 600; color: var(--accent-text); }
+.not-joined:hover .join-hint { display: inline; }
 .search { padding: 0.6rem 0.6rem 0.2rem; }
 .search input { width: 100%; padding: 0.3rem 0.5rem; font-size: 0.85rem; background: var(--bg); }
 .lists { flex: 1; overflow-y: auto; padding: 0.4rem 0.5rem 1rem; }
