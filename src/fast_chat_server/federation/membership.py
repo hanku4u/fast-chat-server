@@ -387,8 +387,14 @@ class MembershipHandler:
     ) -> dict[str, Any]:
         async with self.server.db.read() as session:
             room = await session.get(Room, room_id)
-        if room is None:
-            raise MatrixError(404, ErrCode.NOT_FOUND, "Unknown room")
+            if room is None:
+                raise MatrixError(404, ErrCode.NOT_FOUND, "Unknown room")
+            if kind != "leave":
+                # The same checks as make_join/make_knock: a server that skips those
+                # and builds the event itself must not get in either.
+                await self.server.rooms.ensure_not_blocked(session, room_id)
+                if not await self.local_users_joined(session, room_id):
+                    raise MatrixError(404, ErrCode.NOT_FOUND, "This server is not in the room")
         version = get_room_version(room.room_version)
         try:
             event = await self._inbound.verified(pdu, version)

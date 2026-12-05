@@ -121,9 +121,9 @@ async def send_transaction(
     results: dict[str, Any] = {}
     for pdu in pdus:
         room_id = pdu.get("room_id") if isinstance(pdu, dict) else None
-        version = await inbound.room_version(room_id) if isinstance(room_id, str) else None
+        version = await inbound.accepts_pdus_for(room_id) if isinstance(room_id, str) else None
         if version is None:
-            continue  # rooms we aren't in: ignore (the spec allows dropping these)
+            continue  # rooms we aren't in, or that were shut down: dropped (spec allows)
         event: dict[str, Any] = {}
         outcome = "accepted"
         try:

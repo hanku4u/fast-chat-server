@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 import pytest
@@ -306,3 +307,50 @@ async def test_login_to_an_existing_device_revokes_its_old_tokens(hs: TestHomese
             )
         assert err.value.status == 400
     await anon.post("/v3/login", {"type": "m.login.token", "token": token})
+
+
+async def test_shut_down_rooms_stay_closed_to_federation(servers: Any) -> None:
+    """#6: send_join and inbound /send are refused for a room an admin shut down."""
+    net, eng, sales = servers
+    _alice, carol, room = await joined_pair(net, eng, sales, name="Doomed", preset="public_chat")
+    admin = await eng.login("admin")
+    membership = sales.server.federation.membership
+
+    # A join template fetched while the room was open, used after the shutdown.
+    await carol.post(f"/v3/rooms/{room}/leave")
+    await net.settle()
+    template, version = await membership._membership_template(ENG, "join", room, carol.user_id)
+    await admin.post(f"/chat/_fcs/admin/v1/rooms/{room}/shutdown", {"reason": "policy"})
+    await net.settle()
+
+    event = await membership._sign_template(template, version, {})
+    with pytest.raises(FederationError) as err:
+        await sales.server.federation.client.put_json(
+            ENG,
+            f"/_matrix/federation/v2/send_join/{room}/{event['event_id']}",
+            {k: v for k, v in event.items() if k != "event_id"},
+        )
+    assert err.value.status in (403, 404)
+    async with eng.server.db.read() as session:
+        assert await session.get(Event, event["event_id"]) is None
+
+
+async def test_inbound_pdus_for_shut_down_rooms_are_dropped(servers: Any) -> None:
+    """#6: events from other servers in a room an admin shut down aren't stored."""
+    net, eng, sales = servers
+    _alice, carol, room = await joined_pair(net, eng, sales, name="Doomed")
+    admin = await eng.login("admin")
+    await admin.post(f"/chat/_fcs/admin/v1/rooms/{room}/shutdown", {"reason": "policy"})
+    await net.settle()
+
+    # Carol (still in sales' copy of the room) talks; replay her event to eng.
+    event_id = await carol.send(room, "anyone there?")
+    async with sales.server.db.read() as session:
+        row = await session.get(Event, event_id)
+        assert row is not None
+        pdu = {k: v for k, v in json.loads(row.json).items() if k != "event_id"}
+    await sales.server.federation.client.put_json(
+        ENG, "/_matrix/federation/v1/send/replay1", {"pdus": [pdu], "edus": []}
+    )
+    async with eng.server.db.read() as session:
+        assert await session.get(Event, event_id) is None
