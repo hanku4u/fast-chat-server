@@ -379,9 +379,8 @@ class InboundHandler:
                 if not isinstance(by_type, dict):
                     continue
                 for receipt_type, by_user in by_type.items():
-                    if receipt_type not in ("m.read", "m.read.private") or not isinstance(
-                        by_user, dict
-                    ):
+                    # Private receipts never leave their user's server.
+                    if receipt_type != "m.read" or not isinstance(by_user, dict):
                         continue
                     for user_id, data in by_user.items():
                         if UserID.parse(user_id).server_name != origin or not isinstance(

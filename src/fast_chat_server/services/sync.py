@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from fast_chat_server.errors import ErrCode, MatrixError
@@ -288,7 +288,10 @@ class SyncService:
             if users or since_typing is not None:
                 ephemeral.append({"type": "m.typing", "content": {"user_ids": users}})
         receipt_query = select(Receipt).where(
-            Receipt.room_id == room_id, Receipt.stream_id <= to_pos
+            Receipt.room_id == room_id,
+            Receipt.stream_id <= to_pos,
+            # Private receipts are only for the user who sent them.
+            or_(Receipt.receipt_type != "m.read.private", Receipt.user_id == requester.user_id),
         )
         if since_pos is not None:
             receipt_query = receipt_query.where(Receipt.stream_id > since_pos)
