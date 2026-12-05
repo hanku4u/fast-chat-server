@@ -1,16 +1,83 @@
-# Example Vue client
+# Example web client (Vue 3 + matrix-js-sdk)
 
-A minimal Vue 3 + `matrix-js-sdk` client for fast-chat-server: GitLab SSO login,
-room list, a live timeline, sending messages, starting a direct chat with an agent
-from `GET /_fcs/v1/agents`, and approve/deny buttons for agent tool approvals.
+A web client for fast-chat-server that exercises what the server implements. The
+quickest way to see it is the [demo](../demo), which serves this client with two
+federating servers and scripted agents.
+
+## Features
+
+- **Sign-in** with GitLab SSO, using refresh tokens (legacy `/v3/refresh`;
+  matrix-js-sdk only refreshes OAuth 2 tokens itself). Sign out of this device or
+  everywhere.
+- **Rooms:** create (public or private, with invites), explore and join from the
+  room directory, accept or decline invites, direct chats, leave.
+- **Messages:**
+  - Text with `@mention` autocomplete (`m.mentions`), `/me`, replies, threads, edits (↑ edits your last message), deletion, reactions.
+  - Image and file uploads (button, paste or drop).
+  - Failed sends can be retried or discarded.
+- **Live state:** typing notices, read receipts, unread counts, back-pagination
+  (including history from before you joined a room on another server).
+- **Room details:**
+  - Name, topic, the directory listing, which servers are in the room.
+  - Members with roles; change power levels, kick, ban and unban.
+  - Invite people, including users on other servers by Matrix ID. Add agents.
+- **Agents** (`GET /_fcs/v1/agents`):
+  - An *Agents* list for starting direct chats.
+  - Agent badges and model names on messages.
+  - Approval cards for tools that need a human decision; they approve or deny by reacting on the request.
+- **Profile:** display name, avatar and your devices.
+- **Server admin** (`/_fcs/admin/v1`, shown to server admins):
+  - An overview, plus users, rooms, media, federation destinations and the audit log.
+  - Actions on each: deactivate a user, shut down a room, quarantine media, retry federation.
+
+## Develop
 
 ```bash
-npm install
-VITE_HOMESERVER_URL=https://chat.eng.corp.example/chat npm run dev
+npm ci
+VITE_HOMESERVER_URL=http://localhost:8008 npm run dev   # http://localhost:5173
 ```
 
-Add the dev server's URL (for example `http://localhost:5173/*`) to the server's
-`auth.sso_redirect_allowlist`, and its origin to `cors.allow_origins`.
+The repository's `docker compose up` stack is set up for this: it allows
+`http://localhost:5173` as an SSO redirect and CORS origin. For another server,
+add the dev server's URL (for example `http://localhost:5173/*`) to
+`auth.sso_redirect_allowlist` and its origin to `cors.allow_origins`.
 
-It's intentionally small; see [`docs/frontend-guide.md`](../../docs/frontend-guide.md)
-for the details it leaves out.
+Without `VITE_HOMESERVER_URL`, the client asks its own origin for `config.json`
+(the demo host serves it). Failing that, it assumes the server is mounted at
+`<origin>/chat`.
+
+## Layout
+
+| Path | |
+|---|---|
+| `src/lib/session.ts` | Login, token refresh, the `MatrixClient`, and a `tick` that turns SDK events into Vue reactivity |
+| `src/lib/timeline.ts` | Turns room events into view models. Reactions, edits, threads, replies and approval outcomes are aggregated here, because the server doesn't aggregate relations. |
+| `src/lib/media.ts` | Uploads, and authenticated downloads shown through `blob:` URLs |
+| `src/lib/fcs.ts` | The `/_fcs/v1` and `/_fcs/admin/v1` APIs |
+| `src/lib/store.ts` | App state: the open room, panels, dialogs, agents, toasts |
+| `src/components/` | The views. `admin/` holds the admin console. |
+
+The `MatrixClient` lives outside Vue's reactive state. Computeds call `track()`
+to re-run when the SDK reports a change; [`docs/frontend-guide.md`](../../docs/frontend-guide.md)
+explains this and other details.
+
+## Browser tests
+
+```bash
+npm run build
+npx playwright install chromium   # once
+npm run test:browser
+```
+
+`tests/run.mjs` starts the mock GitLab and two demo servers from this checkout,
+`eng.localhost` on :18008 and `sales.localhost` on :18009, using SQLite in a
+temporary directory and federating with each other. It then drives the client
+in Chromium:
+
+- `tests/single-server.mjs`: rooms, invites, typing, reactions, replies, edits, threads, an image, deletion, a helpdesk DM with tool approval, an agent in a group room, and the admin console.
+- `tests/federation.mjs`: an invite across servers, history from before the join, messages and reactions both ways, an agent on one server answering a user on the other, and the federation admin page.
+
+A scenario fails on any page error or unexpected HTTP error. Failures leave
+screenshots and server logs in `test-results/`; `SCREENSHOTS=1` saves a
+screenshot at each step as well. The ports can be changed with
+`FCS_TEST_OIDC_PORT`, `FCS_TEST_ENG_PORT` and `FCS_TEST_SALES_PORT`.

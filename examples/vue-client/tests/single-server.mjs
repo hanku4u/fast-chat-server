@@ -1,0 +1,119 @@
+// One server, three users: rooms, messaging features, media, agents with tool
+// approval, and the admin console.
+import { composerOf, makePng } from "./harness.mjs";
+
+export async function singleServer(s, { eng }) {
+  const bob = await s.login(eng, "bob", "Bob Brown");
+  const alice = await s.login(eng, "alice", "Alice Anders");
+  await s.screenshot(alice, "01-home");
+
+  // A public room, created with an invite.
+  await alice.getByRole("button", { name: "Create a room" }).first().click();
+  await alice.getByLabel("Name").fill("Platform team");
+  await alice.getByLabel("Topic").fill("Builds, deploys and the on-call rota");
+  await alice.getByText("Public: anyone").click();
+  await alice.getByPlaceholder("Search by name, or enter @user:server").fill("bob");
+  await alice.getByRole("button", { name: /Bob Brown/ }).click();
+  await alice.getByRole("button", { name: "Create", exact: true }).click();
+  await alice.getByRole("heading", { name: "Platform team" }).waitFor();
+  const composer = composerOf(alice);
+  await composer.fill("Hello team! Deploy is at 3pm.");
+  await composer.press("Enter");
+  await alice.getByText("Hello team! Deploy is at 3pm.").waitFor();
+
+  // Bob accepts, is seen typing, and answers.
+  await bob.getByRole("button", { name: "Accept" }).click();
+  await bob.getByRole("heading", { name: "Platform team" }).waitFor();
+  await bob.getByText("Hello team! Deploy is at 3pm.").waitFor();
+  const bobComposer = composerOf(bob);
+  await bobComposer.fill("Sounds good");
+  await alice.getByText(/Bob Brown is typing/).waitFor({ timeout: 10000 });
+  await bobComposer.press("Enter");
+  await alice.getByText("Sounds good").waitFor();
+
+  // Reaction, reply, edit (↑ edits your last message), thread.
+  const msg = alice.locator("article", { hasText: "Sounds good" });
+  await msg.hover();
+  await msg.getByTitle("React").click();
+  await msg.getByRole("button", { name: "🎉" }).click();
+  await bob.locator("article", { hasText: "Sounds good" }).getByRole("button", { name: /🎉/ }).waitFor();
+  await msg.hover();
+  await msg.getByTitle("Reply", { exact: true }).click();
+  await composer.fill("Thanks Bob");
+  await composer.press("Enter");
+  await alice.locator("article", { hasText: "Thanks Bob" }).locator(".quote").waitFor();
+  await alice.locator("article.pending").first().waitFor({ state: "detached" });
+  await composer.press("ArrowUp");
+  await composer.fill("Thanks Bob, see you there");
+  await composer.press("Enter");
+  await bob.getByText("(edited)").waitFor();
+  await bob.getByText("Thanks Bob, see you there").waitFor();
+  const first = alice.locator("article", { hasText: "Hello team!" });
+  await first.hover();
+  await first.getByTitle("Reply in thread").click();
+  const threadBox = alice.getByPlaceholder("Reply in thread");
+  await threadBox.fill("Rollback plan is in the wiki");
+  await threadBox.press("Enter");
+  await bob.getByRole("button", { name: /1 reply/ }).waitFor();
+  await s.screenshot(alice, "02-thread");
+
+  // An image upload, downloaded through the authenticated media API.
+  await alice.locator("input[type=file]").first().setInputFiles({ name: "diagram.png", mimeType: "image/png", buffer: makePng(64, 48) });
+  await bob.locator("article img[alt='diagram.png']").waitFor({ timeout: 15000 });
+  await bob.waitForFunction(() => document.querySelector("article img[alt='diagram.png']")?.naturalWidth === 64);
+
+  // Deleting a message.
+  const thanks = alice.locator("article", { hasText: "see you there" });
+  await thanks.hover();
+  alice.once("dialog", (d) => d.accept());
+  await thanks.getByTitle("Delete").click();
+  await bob.getByText("Message deleted").waitFor();
+  await s.screenshot(bob, "03-room");
+
+  // Room details.
+  await alice.getByRole("button", { name: /Details/ }).click();
+  await alice.getByText("Servers in this room").waitFor();
+
+  // A direct chat with the helpdesk agent: a tool call, then one that needs approval.
+  await alice.locator("aside a", { hasText: "Helpdesk" }).click();
+  await alice.getByRole("heading", { name: "Helpdesk" }).waitFor({ timeout: 15000 });
+  await composer.fill("what time is it?");
+  await composer.press("Enter");
+  await alice.getByText(/It's \d\d:\d\d UTC/).waitFor({ timeout: 20000 });
+  await composer.fill("open a ticket: printer on floor 3 is jammed");
+  await composer.press("Enter");
+  await alice.getByText("Approval needed").waitFor({ timeout: 20000 });
+  await s.screenshot(alice, "04-approval");
+  await alice.getByRole("button", { name: /Approve/ }).click();
+  await alice.getByText(/Opened ticket #\d+/).waitFor({ timeout: 20000 });
+  await alice.locator(".approval .badge", { hasText: "approved" }).waitFor();
+
+  // Adding an agent to a group room and @mentioning it: it answers in a thread.
+  await alice.locator("aside a", { hasText: "Platform team" }).click();
+  if (!(await alice.locator(".panel h3", { hasText: "Room details" }).isVisible())) {
+    await alice.getByRole("button", { name: /Details/ }).click();
+  }
+  await alice.locator(".add-agents button", { hasText: "Echo" }).click();
+  await alice.locator(".panel .member", { hasText: "@echo:" }).waitFor({ timeout: 15000 });
+  await composer.fill("@ech");
+  await alice.getByRole("option", { name: /Echo/ }).waitFor();
+  await composer.press("Tab");
+  await composer.pressSequentially("are you there?");
+  await composer.press("Enter");
+  await alice.locator("article", { hasText: "are you there?" }).getByRole("button", { name: /1 reply/ }).click({ timeout: 20000 });
+  await alice.getByText(/You said:/).waitFor({ timeout: 20000 });
+  await s.screenshot(alice, "05-agent-thread");
+
+  // The admin console.
+  const admin = await s.login(eng, "admin", "Chat Admin");
+  await admin.getByText("Server admin").click();
+  await admin.getByText("active users").waitFor();
+  await admin.getByRole("button", { name: "Users", exact: true }).click();
+  await admin.getByText("@alice:eng.localhost").first().waitFor();
+  await admin.getByRole("button", { name: "Rooms", exact: true }).click();
+  await admin.getByText("Platform team").first().waitFor();
+  await admin.getByRole("button", { name: "Media", exact: true }).click();
+  await admin.getByText("diagram.png").first().waitFor();
+  await admin.getByRole("button", { name: "Audit log", exact: true }).click();
+  await s.screenshot(admin, "06-admin");
+}

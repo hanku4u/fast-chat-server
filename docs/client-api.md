@@ -313,7 +313,12 @@ requester's membership rows from `current_state_events`, then per room:
   is after `since`.
   - `timeline`: `_timeline()` selects `visible_event()` rows with
     `since < stream_ordering <= to_pos`, newest first, `limit + 1` rows;
-    `limited` is true if more than `limit` exist. Returned oldest first.
+    `limited` is true if more than `limit` exist. Returned oldest first. A full
+    timeline (initial or newly joined room) that doesn't start with
+    `m.room.create` is also `limited`. After a join over federation, the server
+    holds only the join, so this tells clients to page back, and `/messages`
+    backfills. matrix-js-sdk otherwise discards `prev_batch` for a room it
+    already knew from an invite.
   - `prev_batch`: `t<first timeline position - 1>`, or `t<to_pos>` if the
     timeline is empty.
   - `state`: on initial/new rooms, or when `limited`: current state events

@@ -168,6 +168,7 @@ tests/
   unit/             core, storage, bus, CLI
   integration/      full servers through HTTP (single server and federated pairs)
   e2e/              matrix-js-sdk against real server processes
-examples/vue-client Vue 3 + matrix-js-sdk example frontend
+examples/vue-client Vue 3 + matrix-js-sdk example web client, with browser tests
+examples/demo       host app with demo agents that serves the client; two-server compose file
 docs/               this documentation
 ```
