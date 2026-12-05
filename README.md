@@ -191,10 +191,12 @@ process for tests, including partitions between them (see
 
 ## Known limitations of the prototype
 
-- Federation: after joining a room on another server you see messages from your
-  join onwards (no backfill of older history into `/messages`). No notary key
-  servers, no SRV lookups, no presence, to-device or device-list EDUs. Rooms of
-  versions 1 and 2 can't be joined over federation.
+- Federation: history from before you joined a room on another server is
+  fetched when you paginate back in `/messages`. Gaps in the middle of a
+  timeline (after a long partition) aren't filled, and backfilled events are
+  checked against their auth events only. No notary key servers, no SRV
+  lookups, no presence, to-device or device-list EDUs. Rooms of versions 1 and 2
+  can't be joined over federation.
 - History visibility is always treated as `shared`. Presence is always offline.
   Push rules are a stub. Thumbnails return the original image. No to-device
   messages, lazy-loading of members, or end-to-end encryption.

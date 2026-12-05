@@ -52,7 +52,7 @@ INVITE_STATE_TYPES = {
 }
 
 _SYNC_TOKEN = re.compile(r"^s(\d+)_(\d+)$")
-_PAGE_TOKEN = re.compile(r"^t(\d+)$")
+_PAGE_TOKEN = re.compile(r"^t(-?\d+)$")
 
 
 @dataclass(frozen=True)
@@ -417,6 +417,29 @@ class SyncService:
         if direction not in ("b", "f"):
             raise MatrixError(400, ErrCode.INVALID_PARAM, "dir must be 'b' or 'f'")
         limit = max(1, min(limit, MAX_TIMELINE_LIMIT))
+        response = await self._messages_page(
+            requester, room_id, from_token, to_token, direction, limit
+        )
+        if direction == "b" and "end" not in response and not to_token:
+            # We ran out of history: older events may be on another server.
+            backfill = self.server.federation.backfill
+            async with self.server.db.read() as session:
+                more = await backfill.has_more(session, room_id)
+            if more and await backfill.backfill(room_id, limit - len(response["chunk"])):
+                response = await self._messages_page(
+                    requester, room_id, from_token, to_token, direction, limit
+                )
+        return response
+
+    async def _messages_page(
+        self,
+        requester: Requester,
+        room_id: str,
+        from_token: str | None,
+        to_token: str | None,
+        direction: str,
+        limit: int,
+    ) -> dict[str, Any]:
         serializer = EventSerializer()
         async with self.server.db.read() as session:
             cap = await self.visibility_cap(session, room_id, requester.user_id)
@@ -431,7 +454,8 @@ class SyncService:
                     query = query.where(Event.stream_ordering > parse_page_token(to_token))
                 query = query.order_by(Event.stream_ordering.desc())
             else:
-                start = parse_page_token(from_token) if from_token else 0
+                # Backfilled history has negative positions.
+                start = parse_page_token(from_token) if from_token else -(2**62)
                 query = query.where(Event.stream_ordering > start)
                 if to_token:
                     query = query.where(Event.stream_ordering <= parse_page_token(to_token))

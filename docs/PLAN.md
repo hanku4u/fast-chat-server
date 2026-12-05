@@ -303,9 +303,10 @@ Done: discovery (config, well-known, :8448), X-Matrix signing, key fetching and
 caching, inbound PDU checks with soft failure, missing events and state,
 state resolution v2 with state groups, durable per-destination sender, join,
 leave, invite and reject handshakes, directory and profile queries, typing and
-receipt EDUs. Tested with two in-process servers (SQLite and Postgres),
-partitions, restarts, and two real processes over HTTP. Not yet: client-side
-backfill, notary keys, SRV, presence/to-device/device-list EDUs, mTLS,
+receipt EDUs, and backfill of history from before a join (on `/messages`,
+2026-12-05). Tested with two in-process servers (SQLite and Postgres),
+partitions, restarts, and two real processes over HTTP. Not yet: filling gaps
+in the middle of a timeline, notary keys, SRV, presence/to-device/device-list EDUs, mTLS,
 per-server rate limits, Complement.
 
 - Server discovery (well-known, SRV, port 8448 rules), signed request auth

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from fast_chat_server.federation.backfill import BackfillHandler
 from fast_chat_server.federation.client import FederationClient
 from fast_chat_server.federation.inbound import InboundHandler
 from fast_chat_server.federation.keyring import KeyRing
@@ -22,6 +23,7 @@ class FederationService:
         self.inbound = InboundHandler(server)
         self.outbound = OutboundSender(server)
         self.membership = MembershipHandler(server)
+        self.backfill = BackfillHandler(server)
 
     @property
     def enabled(self) -> bool:
