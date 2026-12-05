@@ -1,0 +1,33 @@
+{
+  "name": "fast-chat-server",
+  "dockerComposeFile": "compose.yml",
+  "service": "dev",
+  "workspaceFolder": "/workspaces/fast-chat-server",
+  "remoteUser": "vscode",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": { "version": "22" }
+  },
+  "postCreateCommand": ".devcontainer/post-create.sh",
+  "forwardPorts": [8008, 9000, 5173],
+  "portsAttributes": {
+    "8008": { "label": "homeserver + web client" },
+    "9000": { "label": "mock GitLab" },
+    "5173": { "label": "Vite dev server", "onAutoForward": "silent" }
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-python.python",
+        "ms-python.mypy-type-checker",
+        "charliermarsh.ruff",
+        "Vue.volar"
+      ],
+      "settings": {
+        "python.defaultInterpreterPath": "/home/vscode/.venv/bin/python",
+        "python.testing.pytestEnabled": true,
+        "python.testing.pytestArgs": ["tests"],
+        "[python]": { "editor.defaultFormatter": "charliermarsh.ruff" }
+      }
+    }
+  }
+}

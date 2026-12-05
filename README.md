@@ -306,6 +306,25 @@ The [roadmap](docs/ROADMAP.md) has the full list, with priorities.
 
 ## Development
 
+### Dev container
+
+Open the repository in VS Code and choose **Reopen in Container** (needs Docker
+and the Dev Containers extension). That builds a container with Python 3.13,
+uv, Node 22, Postgres and Redis, then installs everything and builds the example
+client. Then:
+
+```bash
+.devcontainer/dev-server.sh   # http://localhost:8008, sign in as alice, bob or admin
+uv run pytest                 # SQLite + in-memory bus
+FCS_TEST_DATABASE_URL=postgresql+asyncpg://fcs:fcs@postgres:5432/fcs_test \
+FCS_TEST_REDIS_URL=redis://redis:6379/1 uv run pytest   # real Postgres and Redis
+```
+
+`dev-server.sh` runs the demo app (web client and scripted agents) against the
+container's Postgres and Redis, with the mock GitLab on port 9000.
+
+### Without a container
+
 ```bash
 uv sync --all-extras
 uv run pytest                    # SQLite + in-memory bus
