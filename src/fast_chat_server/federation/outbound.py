@@ -80,9 +80,13 @@ class OutboundSender:
     async def wait_idle(self, timeout: float = 10.0) -> None:
         """Tests: wait until every destination has caught up or is backing off."""
         deadline = time.monotonic() + timeout
+        busy: list[str] = []
         while time.monotonic() < deadline:
-            if self._tasks:
-                await asyncio.gather(*list(self._tasks), return_exceptions=True)
+            # Finished tasks leave ``_tasks`` in a done-callback: always yield to the
+            # loop, or awaiting already-done tasks would spin without ever running it.
+            pending = [t for t in self._tasks if not t.done()]
+            if pending:
+                await asyncio.wait(pending, timeout=max(deadline - time.monotonic(), 0))
                 continue
             busy = [d for d, e in self._wakeups.items() if e.is_set()]
             busy += [d for d in self._edus if self._edus[d]]
@@ -90,7 +94,23 @@ class OutboundSender:
             if not busy:
                 return
             await asyncio.sleep(0.01)
-        raise TimeoutError("federation sender still busy")
+        detail = self._describe(busy) if busy else f"{len(self._tasks)} routing tasks pending"
+        raise TimeoutError(f"{self.local}: federation sender still busy: {detail}")
+
+    def _describe(self, destinations: list[str]) -> str:
+        parts = []
+        for d in destinations:
+            task = self._workers.get(d)
+            if task is None:
+                worker = "no worker"
+            elif not task.done():
+                worker = "running"
+            elif task.cancelled():
+                worker = "cancelled"
+            else:
+                worker = f"died: {task.exception()!r}"
+            parts.append(f"{d} ({worker}, {len(self._edus[d])} EDUs queued)")
+        return ", ".join(parts)
 
     def retry_now(self, destination: str) -> None:
         """Stop backing off from ``destination`` (it just contacted us, so it's up)."""

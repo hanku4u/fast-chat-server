@@ -123,10 +123,13 @@ class AgentRuntime:
     async def wait_idle(self, timeout: float = 10.0) -> None:
         """Wait until no agent work is in flight (useful in tests)."""
         deadline = time.monotonic() + timeout
-        while self._tasks:
-            if time.monotonic() > deadline:
+        while pending := [t for t in self._tasks if not t.done()]:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 raise TimeoutError("agents still busy")
-            await asyncio.gather(*list(self._tasks), return_exceptions=True)
+            # asyncio.wait always yields to the loop (finished tasks are removed
+            # from _tasks by a callback the loop has to run).
+            await asyncio.wait(pending, timeout=remaining)
 
     # --- dispatch ----------------------------------------------------------------------
 
