@@ -27,6 +27,13 @@ federating servers and scripted agents.
   or anyone on the server, the room directory), roles (who may send, invite, delete
   others' messages, remove, ban, change settings), and a danger zone (leave; delete for
   server admins, which uses the admin shutdown).
+- **Spaces** (Matrix's spaces, like Discord servers): a rail on the far left with Home
+  (direct messages and rooms in no space) and each space you're in, with unread
+  counts. Picking a space shows its rooms in its order; rooms you haven't joined are
+  dimmed, and clicking one joins it. Create a space (with a first room), invite people
+  to it, create rooms in it (by default its members can join them without an invite),
+  add rooms you already have, reorder or remove them, and browse them all on the
+  space's home page. Space settings have the same tabs as a room's, plus Rooms.
 - **Room menu** on each room in the sidebar (right-click or ⋯): mark as read, invite,
   settings, copy the address, leave, delete.
 - **Themes:** dark (the default), light, or follow the system. Switch from the button
@@ -66,6 +73,7 @@ Without `VITE_HOMESERVER_URL`, the client asks its own origin for `config.json`
 | `src/lib/fcs.ts` | The `/_fcs/v1` and `/_fcs/admin/v1` APIs |
 | `src/lib/store.ts` | App state: the open room, panels, dialogs, agents, toasts; shared room actions (leave, delete, mark as read) |
 | `src/lib/theme.ts` | The theme choice, applied as `data-theme` on `<html>` |
+| `src/lib/spaces.ts` | Spaces: the selected space, its rooms in order, the hierarchy, and creating, adding, moving and removing rooms |
 | `src/style.css` | Theme tokens (colours for dark and light) and base styles. Components use only these variables |
 | `src/components/` | The views. `admin/` holds the admin console. |
 

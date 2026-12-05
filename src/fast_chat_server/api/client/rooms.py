@@ -6,13 +6,14 @@ import json
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Query
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from fast_chat_server.api.deps import Auth, Body, Server, require_self
 from fast_chat_server.core.room_versions import get_room_version
 from fast_chat_server.errors import ErrCode, MatrixError
 from fast_chat_server.services.events import TxnKey, client_may_redact, visible_event
 from fast_chat_server.services.serialize import EventSerializer
+from fast_chat_server.services.spaces import room_summary
 from fast_chat_server.services.util import int_param
 from fast_chat_server.storage.models import CurrentStateEvent, Event, Room
 
@@ -434,38 +435,7 @@ async def _public_rooms(server: Server, limit: int | None, search: str | None) -
         chunk = []
         for room in rooms:
             state = await server.events.current_state(session, room.room_id)
-
-            def content(
-                event_type: str, state: dict[tuple[str, str], Any] = state
-            ) -> dict[str, Any]:
-                event = state.get((event_type, ""))
-                return dict(event["content"]) if event else {}
-
-            joined = await session.scalar(
-                select(func.count())
-                .select_from(CurrentStateEvent)
-                .where(
-                    CurrentStateEvent.room_id == room.room_id,
-                    CurrentStateEvent.type == "m.room.member",
-                    CurrentStateEvent.membership == "join",
-                )
-            )
-            entry: dict[str, Any] = {
-                "room_id": room.room_id,
-                "num_joined_members": joined or 0,
-                "world_readable": content("m.room.history_visibility").get("history_visibility")
-                == "world_readable",
-                "guest_can_join": content("m.room.guest_access").get("guest_access") == "can_join",
-                "join_rule": content("m.room.join_rules").get("join_rule", "invite"),
-            }
-            for key, (event_type, field) in {
-                "name": ("m.room.name", "name"),
-                "topic": ("m.room.topic", "topic"),
-                "avatar_url": ("m.room.avatar", "url"),
-                "canonical_alias": ("m.room.canonical_alias", "alias"),
-            }.items():
-                if content(event_type).get(field):
-                    entry[key] = content(event_type)[field]
+            entry = await room_summary(session, room, state)
             if search and search.lower() not in json.dumps(entry).lower():
                 continue
             chunk.append(entry)

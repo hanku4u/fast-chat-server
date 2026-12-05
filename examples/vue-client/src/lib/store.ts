@@ -13,7 +13,7 @@ export const panel = ref<Panel>("none");
 export const threadRootId = ref<string | null>(null);
 export const agents = shallowRef<AgentInfo[]>([]);
 export const adminInfo = shallowRef<AdminServer | null>(null);
-export const dialog = ref<null | "create" | "explore" | "dm" | "profile" | "invite" | "settings">(null);
+export const dialog = ref<null | "create" | "createSpace" | "explore" | "dm" | "profile" | "invite" | "settings">(null);
 /** The room the invite and settings dialogs act on (not always the open one). */
 export const dialogRoomId = ref<string | null>(null);
 export const toast = ref<{ text: string; error: boolean } | null>(null);
@@ -103,9 +103,10 @@ export function canSendState(room: Room, type: string): boolean {
 // --- room actions shared by the header, the room menu and the settings dialog ----------
 
 /** The settings tab to open at (the room menu's "Delete room" opens the danger zone). */
-export const settingsTab = ref<"overview" | "danger">("overview");
+export type SettingsTab = "overview" | "rooms" | "danger";
+export const settingsTab = ref<SettingsTab>("overview");
 
-export function openRoomDialog(kind: "invite" | "settings", roomId: string, tab: "overview" | "danger" = "overview"): void {
+export function openRoomDialog(kind: "invite" | "settings", roomId: string, tab: SettingsTab = "overview"): void {
   dialogRoomId.value = roomId;
   settingsTab.value = tab;
   dialog.value = kind;

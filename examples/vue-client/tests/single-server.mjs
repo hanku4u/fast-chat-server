@@ -117,6 +117,36 @@ export async function singleServer(s, { eng }) {
   await alice.getByText(/You said:/).waitFor({ timeout: 20000 });
   await s.screenshot(alice, "05-agent-thread");
 
+  // Spaces: Alice creates one with a first room, adds an existing room to it, and
+  // invites Bob, who joins its rooms without an invite of their own.
+  await alice.getByRole("button", { name: "Create a space" }).first().click();
+  await alice.getByLabel("Space name").fill("Engineering");
+  await alice.getByRole("button", { name: "Create space" }).click();
+  await alice.getByRole("heading", { name: "general" }).waitFor({ timeout: 15000 });
+  await alice.getByRole("button", { name: "Engineering menu" }).click();
+  await alice.getByRole("menuitem", { name: "Add existing rooms" }).click();
+  await alice.getByRole("button", { name: "Add Platform team" }).click();
+  await alice.getByRole("dialog").getByText("Platform team").first().waitFor();
+  await alice.getByRole("button", { name: "Close", exact: true }).click();
+  await alice.locator("aside .entry", { hasText: "Platform team" }).waitFor();
+  await alice.getByRole("button", { name: "Engineering menu" }).click();
+  await alice.getByRole("menuitem", { name: "Invite people" }).click();
+  await alice.getByRole("dialog").getByPlaceholder("Search by name, or enter @user:server").fill("bob");
+  await alice.getByRole("dialog").getByRole("button", { name: /Bob Brown/ }).click();
+  await alice.getByRole("dialog").getByRole("button", { name: "Invite", exact: true }).click();
+  // In Home, the space's rooms are gone from the list.
+  await alice.getByRole("button", { name: "Home" }).click();
+  await alice.locator("aside .entry", { hasText: "Platform team" }).waitFor({ state: "detached" });
+
+  await bob.getByRole("button", { name: "Home" }).click();
+  await bob.locator(".invite", { hasText: "Engineering" }).getByRole("button", { name: "Accept" }).click({ timeout: 15000 });
+  await bob.getByRole("heading", { name: "Engineering" }).waitFor({ timeout: 15000 });
+  await bob.locator("aside .entry", { hasText: "Platform team" }).waitFor();
+  await bob.getByRole("button", { name: "Join general" }).click({ timeout: 15000 });
+  await bob.getByRole("heading", { name: "general" }).waitFor({ timeout: 15000 });
+  await bob.getByText(/let members of Engineering join/).waitFor();
+  await s.screenshot(bob, "05b-space");
+
   // The admin console.
   const admin = await s.login(eng, "admin", "Chat Admin");
   await admin.getByText("Server admin").click();

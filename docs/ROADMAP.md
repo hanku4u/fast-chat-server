@@ -255,7 +255,7 @@ These were ruled out of scope in the plan's decisions log, not forgotten:
 - **Simplified Sliding Sync** (MSC4186), needed for Element X. The supported
   clients use `/sync` v3 through matrix-js-sdk.
 - **Guest access, third-party invites, identity servers, application
-  services, spaces hierarchy APIs.**
+  services.**
 
 ## Housekeeping
 

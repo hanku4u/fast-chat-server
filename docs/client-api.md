@@ -160,6 +160,27 @@ workers they need Redis.
 | GET | `/v3/publicRooms` | no | Public rooms on this server, sorted by joined members; `limit`; `total_room_count_estimate` counts every match, not just the page |
 | POST | `/v3/publicRooms` | yes | Adds `filter.generic_search_term` (substring of the entry's JSON) |
 
+### Spaces
+
+A space is a room created with `creation_content: {"type": "m.space"}`. Its rooms
+are `m.space.child` state events (state key: the room ID; content with a non-empty
+`via`). Rooms may let the space's members join without an invite with the
+`restricted` join rule (`allow: [{"type": "m.room_membership", "room_id": <space>}]`).
+These are ordinary state events and join rules; only the hierarchy needs its own
+endpoint.
+
+| Method | Path | Auth | Notes |
+|---|---|---|---|
+| GET | `/v1/rooms/{roomId}/hierarchy` | yes | The space and its rooms, breadth first. `max_depth` (at most 10), `limit` (default 50, at most 100), `from` (the previous `next_batch`), `suggested_only`. Children are ordered by `order`, then when they were added. Each entry is the room's directory summary plus `room_type` and `children_state` (the stripped `m.space.child` events) |
+
+The requester must be able to see the root (403 otherwise; 404 if unknown or
+blocked). A child is listed if the requester is joined or invited, or the room is
+public, knockable or world readable, or restricted to a room the requester is in;
+other children are left out, and so are their own children. Only rooms this
+server has state for are listed: the federation hierarchy API is not implemented,
+so a child on another server appears only once someone here has joined it. One
+walk stops after 500 rooms.
+
 ### Profile, account data, users, devices
 
 | Method | Path | Auth | Notes |
@@ -288,7 +309,7 @@ invited.
 - Public directory: `Room.is_public`, set at creation (`visibility`) or with
   `PUT /directory/list/room/{roomId}` (`set_directory_visibility()`: admins, or
   joined users who may send `m.room.canonical_alias`). Only local rooms are
-  listed. `GET /publicRooms` has no `since` / `next_batch` paging: `limit`
+  listed. Entries include `room_type` (`m.space` for spaces). `GET /publicRooms` has no `since` / `next_batch` paging: `limit`
   only cuts the list.
 
 ### Forgetting rooms
