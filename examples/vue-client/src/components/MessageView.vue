@@ -1,0 +1,252 @@
+<script setup lang="ts">
+import { EventType, RelationType, type Room } from "matrix-js-sdk";
+import { computed, inject, ref, watchEffect } from "vue";
+import ApprovalCard from "./ApprovalCard.vue";
+import UserAvatar from "./UserAvatar.vue";
+import { formatSize, mediaUrl } from "../lib/media";
+import { errorText, me, track } from "../lib/session";
+import { isAgent, notify, openThread, powerLevel } from "../lib/store";
+import { type MessageItem, nameOf } from "../lib/timeline";
+import { COMPOSER, type ComposerTarget } from "./composer";
+
+const props = defineProps<{
+  room: Room;
+  item: MessageItem;
+  byId: Map<string, MessageItem>;
+  continuation?: boolean;
+  inThread?: boolean;
+}>();
+
+const c = me();
+const target = inject<ComposerTarget>(COMPOSER)!;
+const QUICK = ["👍", "❤️", "😄", "🎉", "👀", "✅"];
+const showPicker = ref(false);
+
+const senderName = computed(() => {
+  track();
+  return nameOf(props.room, props.item.sender);
+});
+const senderAvatar = computed(() => {
+  track();
+  return props.room.getMember(props.item.sender)?.getMxcAvatarUrl() ?? null;
+});
+const mine = computed(() => props.item.sender === c.getUserId());
+const fromAgent = computed(() => !!props.item.agent || isAgent(props.item.sender));
+const time = computed(() => new Date(props.item.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+const canRedact = computed(
+  () =>
+    !props.item.redacted &&
+    (mine.value || powerLevel(props.room, c.getUserId()!) >= (props.room.currentState.getStateEvents(EventType.RoomPowerLevels, "")?.getContent().redact ?? 50)),
+);
+const canEdit = computed(() => mine.value && !props.item.redacted && !props.item.media && props.item.msgtype === "m.text");
+const replyParent = computed(() => (props.item.replyTo ? props.byId.get(props.item.replyTo) : undefined));
+const isImage = computed(() => props.item.media && (props.item.msgtype === "m.image" || props.item.media.mimetype?.startsWith("image/")));
+
+const mediaSrc = ref<string | null>(null);
+const mediaError = ref("");
+watchEffect(async () => {
+  mediaSrc.value = null;
+  mediaError.value = "";
+  if (props.item.media && isImage.value) {
+    try {
+      mediaSrc.value = await mediaUrl(props.item.media.mxc);
+    } catch (e) {
+      mediaError.value = errorText(e);
+    }
+  }
+});
+
+async function download(): Promise<void> {
+  if (!props.item.media) return;
+  try {
+    const url = await mediaUrl(props.item.media.mxc);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = props.item.media.name;
+    a.click();
+  } catch (e) {
+    notify(`Download failed: ${errorText(e)}`, true);
+  }
+}
+
+// Text with links and mentions (rendered as text nodes: no HTML from the network).
+const segments = computed(() => {
+  const parts: { text: string; kind: "text" | "link" | "mention" }[] = [];
+  const re = /(https?:\/\/[^\s<]+)|(@[a-z0-9._=\-/]+:[a-z0-9.\-]+(?::\d+)?)/gi;
+  let last = 0;
+  for (const m of props.item.body.matchAll(re)) {
+    if (m.index! > last) parts.push({ text: props.item.body.slice(last, m.index), kind: "text" });
+    parts.push({ text: m[0], kind: m[1] ? "link" : "mention" });
+    last = m.index! + m[0].length;
+  }
+  if (last < props.item.body.length) parts.push({ text: props.item.body.slice(last), kind: "text" });
+  return parts;
+});
+
+async function toggleReaction(key: string): Promise<void> {
+  showPicker.value = false;
+  const existing = props.item.reactions.find((r) => r.key === key && r.mine);
+  try {
+    if (existing?.mine) {
+      await c.redactEvent(props.room.roomId, existing.mine);
+    } else {
+      await c.sendEvent(props.room.roomId, EventType.Reaction, {
+        "m.relates_to": { rel_type: RelationType.Annotation, event_id: props.item.id, key },
+      });
+    }
+  } catch (e) {
+    notify(errorText(e), true);
+  }
+}
+
+async function remove(): Promise<void> {
+  if (!confirm("Delete this message for everyone?")) return;
+  try {
+    await c.redactEvent(props.room.roomId, props.item.id);
+  } catch (e) {
+    notify(`Couldn't delete: ${errorText(e)}`, true);
+  }
+}
+
+function retry(): void {
+  c.resendEvent(props.item.event, props.room).catch((e) => notify(errorText(e), true));
+}
+
+function scrollTo(id: string): void {
+  document.getElementById(`msg-${id}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+function readerName(userId: string): string {
+  return nameOf(props.room, userId);
+}
+</script>
+
+<template>
+  <article
+    :id="`msg-${item.id}`"
+    class="message"
+    :class="{ continuation, pending: item.pending, notice: item.msgtype === 'm.notice', agent: fromAgent, mine }"
+  >
+    <div class="gutter">
+      <UserAvatar v-if="!continuation" :name="senderName" :mxc="senderAvatar" :size="34" :agent="fromAgent" />
+      <span v-else class="hover-time">{{ time }}</span>
+    </div>
+    <div class="main">
+      <header v-if="!continuation" class="row">
+        <span class="sender" :title="item.sender">{{ senderName }}</span>
+        <span v-if="fromAgent" class="badge agent" :title="item.agent?.model">agent<template v-if="item.agent?.model"> · {{ item.agent.model }}</template></span>
+        <span v-if="item.agent?.status === 'error'" class="badge danger">error</span>
+        <span class="time">{{ time }}</span>
+      </header>
+
+      <a v-if="replyParent || item.replyTo" href="#" class="quote" @click.prevent="item.replyTo && scrollTo(item.replyTo)">
+        <template v-if="replyParent">
+          <b>{{ nameOf(room, replyParent.sender) }}</b>
+          {{ replyParent.redacted ? "(deleted)" : replyParent.media ? `📎 ${replyParent.media.name}` : replyParent.body.slice(0, 140) }}
+        </template>
+        <template v-else>In reply to an earlier message</template>
+      </a>
+
+      <p v-if="item.redacted" class="body deleted">Message deleted</p>
+      <template v-else-if="item.media">
+        <div v-if="isImage" class="image">
+          <img v-if="mediaSrc" :src="mediaSrc" :alt="item.media.name" @click="download" />
+          <p v-else-if="mediaError" class="muted small">🖼 {{ item.media.name }}: {{ mediaError }}</p>
+          <div v-else class="placeholder" :style="{ aspectRatio: item.media.width && item.media.height ? `${item.media.width} / ${item.media.height}` : '4 / 3' }" />
+        </div>
+        <button v-else class="file" @click="download">
+          📎 <span>{{ item.media.name }}</span> <span class="muted small">{{ formatSize(item.media.size) }}</span>
+        </button>
+      </template>
+      <p v-else class="body" :class="{ emote: item.msgtype === 'm.emote' }">
+        <template v-if="item.msgtype === 'm.emote'">* {{ senderName }} </template>
+        <template v-for="(seg, i) in segments" :key="i">
+          <a v-if="seg.kind === 'link'" :href="seg.text" target="_blank" rel="noopener noreferrer">{{ seg.text }}</a>
+          <span v-else-if="seg.kind === 'mention'" class="mention" :class="{ me: seg.text === c.getUserId() }">{{ nameOf(room, seg.text) }}</span>
+          <template v-else>{{ seg.text }}</template>
+        </template>
+        <span v-if="item.edited" class="edited">(edited)</span>
+      </p>
+
+      <ApprovalCard v-if="item.approval" :room="room" :item="item" />
+
+      <div v-if="item.failed" class="failed small">
+        Not sent. <button class="link" @click="retry">Retry</button>
+        <button class="link" @click="c.cancelPendingEvent(item.event)">Discard</button>
+      </div>
+
+      <div v-if="item.reactions.length" class="reactions">
+        <button
+          v-for="r in item.reactions"
+          :key="r.key"
+          class="reaction"
+          :class="{ mine: r.mine }"
+          :title="r.senders.map(readerName).join(', ')"
+          @click="toggleReaction(r.key)"
+        >
+          {{ r.key }} <span>{{ r.senders.length }}</span>
+        </button>
+      </div>
+
+      <button v-if="item.thread && !inThread" class="thread-summary" @click="openThread(item.id)">
+        💬 {{ item.thread.count }} {{ item.thread.count === 1 ? "reply" : "replies" }}
+        <span class="muted small">· last from {{ nameOf(room, item.thread.lastSender) }}</span>
+      </button>
+
+      <div v-if="item.readBy.length" class="readers" :title="`Seen by ${item.readBy.map(readerName).join(', ')}`">
+        <UserAvatar v-for="u in item.readBy.slice(0, 5)" :key="u" :name="readerName(u)" :mxc="room.getMember(u)?.getMxcAvatarUrl()" :size="16" />
+        <span v-if="item.readBy.length > 5" class="small muted">+{{ item.readBy.length - 5 }}</span>
+      </div>
+    </div>
+
+    <div v-if="!item.redacted && !item.pending" class="toolbar">
+      <div class="picker-wrap">
+        <button class="icon" title="React" @click="showPicker = !showPicker">☺</button>
+        <div v-if="showPicker" class="picker">
+          <button v-for="e in QUICK" :key="e" class="icon" @click="toggleReaction(e)">{{ e }}</button>
+        </div>
+      </div>
+      <button class="icon" title="Reply" @click="target.reply(item)">↩</button>
+      <button v-if="!inThread" class="icon" title="Reply in thread" @click="openThread(item.id)">🧵</button>
+      <button v-if="canEdit" class="icon" title="Edit" @click="target.edit(item)">✎</button>
+      <button v-if="canRedact" class="icon" title="Delete" @click="remove">🗑</button>
+    </div>
+  </article>
+</template>
+
+<style scoped>
+.message { position: relative; display: flex; gap: 0.7rem; padding: 0.35rem 1.25rem; }
+.message:hover { background: #f7f8fa; }
+.message.continuation { padding-top: 0.05rem; padding-bottom: 0.1rem; }
+.message.pending { opacity: 0.55; }
+.gutter { width: 34px; flex-shrink: 0; display: flex; justify-content: center; }
+.hover-time { visibility: hidden; font-size: 0.7rem; color: var(--muted); padding-top: 0.2rem; }
+.message:hover .hover-time { visibility: visible; }
+.main { flex: 1; min-width: 0; }
+.sender { font-weight: 600; }
+.agent .sender { color: var(--agent); }
+.time { color: var(--muted); font-size: 0.75rem; }
+.body { margin: 0.1rem 0 0; white-space: pre-wrap; word-wrap: break-word; line-height: 1.45; }
+.notice .body { color: #4b5563; }
+.agent.notice .body { background: var(--agent-soft); border-radius: 6px; padding: 0.4rem 0.6rem; display: inline-block; }
+.emote { font-style: italic; }
+.deleted { color: var(--muted); font-style: italic; }
+.edited { color: var(--muted); font-size: 0.75rem; margin-left: 0.3rem; }
+.mention { background: var(--accent-soft); color: var(--accent); border-radius: 4px; padding: 0 0.2rem; }
+.mention.me { background: #fff1c2; color: #8a5a00; }
+.quote { display: block; border-left: 3px solid #c8cfdc; padding: 0.1rem 0.5rem; margin: 0.15rem 0; color: var(--muted); text-decoration: none; font-size: 0.88em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 36rem; }
+.image img { max-width: min(24rem, 100%); max-height: 20rem; border-radius: 8px; margin-top: 0.25rem; cursor: zoom-in; display: block; }
+.placeholder { width: min(16rem, 100%); background: #eceff3; border-radius: 8px; margin-top: 0.25rem; }
+.file { margin-top: 0.25rem; display: inline-flex; gap: 0.4rem; align-items: center; }
+.reactions { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.3rem; }
+.reaction { padding: 0.05rem 0.45rem; border-radius: 999px; font-size: 0.85rem; }
+.reaction.mine { background: var(--accent-soft); border-color: #b9c9fb; }
+.reaction span { font-size: 0.75rem; color: var(--muted); }
+.thread-summary { margin-top: 0.3rem; font-size: 0.85rem; border-color: #d8deea; }
+.readers { display: flex; justify-content: flex-end; gap: 2px; align-items: center; margin-top: 0.1rem; }
+.failed { color: var(--danger); }
+.toolbar { position: absolute; right: 1rem; top: -0.9rem; display: none; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 0.1rem; box-shadow: 0 2px 6px rgba(0,0,0,0.08); }
+.message:hover .toolbar, .toolbar:focus-within { display: flex; }
+.picker-wrap { position: relative; }
+.picker { position: absolute; right: 0; top: 1.9rem; display: flex; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 0.15rem; z-index: 5; box-shadow: 0 4px 12px rgba(0,0,0,0.12); }
+</style>

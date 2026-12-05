@@ -1,0 +1,235 @@
+"""A demo host application: fast-chat-server mounted into a FastAPI app, with two
+demo agents and the example Vue client served from the same origin.
+
+It shows the supported way to embed the server (``MatrixServer.install()``) and
+gives the web client something to talk to without an LLM API key: the agents run
+on scripted Pydantic AI ``FunctionModel``s that pick a tool from keywords. Set
+``DEMO_MODEL`` (for example ``anthropic:claude-sonnet-5-5``, with the provider's
+API key in the environment) to use a real model with the same tools instead.
+
+Configuration is the usual ``FCS_*`` environment variables, plus:
+
+* ``DEMO_WEB_DIR``: the built client (``examples/vue-client/dist``); served at ``/``
+  when it exists.
+* ``DEMO_MODEL``: a Pydantic AI model name; scripted models when unset.
+* ``DEMO_HOST`` / ``DEMO_PORT``: where ``python examples/demo/server.py`` listens.
+
+Run it locally (SQLite, in-memory bus, mock GitLab on :9000)::
+
+    uv run fcs mock-oidc --port 9000 &
+    (cd examples/vue-client && npm ci && npm run build)
+    FCS_SERVER_NAME=localhost FCS_PUBLIC_BASEURL=http://localhost:8008/chat \\
+    FCS_AUTH__GITLAB__ISSUER=http://localhost:9000 FCS_AUTH__GITLAB__CLIENT_ID=fcs \\
+    FCS_AUTH__GITLAB__CLIENT_SECRET=secret \\
+    FCS_AUTH__GITLAB__ADMIN_GROUPS='["eng/chat-admins"]' \\
+    FCS_AUTH__SSO_REDIRECT_ALLOWLIST='["http://localhost:8008/*"]' \\
+    uv run python examples/demo/server.py
+
+then open http://localhost:8008 and sign in as alice, bob or admin.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import itertools
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic_ai import RunContext
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    RetryPromptPart,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+from fast_chat_server import MatrixServer, Settings
+from fast_chat_server.agents import AgentContext, MatrixAgent, on
+
+CLIENT_PREFIX = "/chat"
+MODEL = os.environ.get("DEMO_MODEL") or None
+
+# --- scripted models ------------------------------------------------------------------
+
+
+def _last_request_text(messages: list[ModelMessage]) -> str:
+    """The newest user line ("Alice Anders: helper, what time is it?" -> the text)."""
+    for message in reversed(messages):
+        if isinstance(message, ModelRequest):
+            for part in reversed(message.parts):
+                if isinstance(part, UserPromptPart) and isinstance(part.content, str):
+                    line = part.content.strip().splitlines()[-1]
+                    return line.split(": ", 1)[-1]
+    return ""
+
+
+def _tool_results(messages: list[ModelMessage]) -> list[ToolReturnPart | RetryPromptPart]:
+    last = messages[-1] if messages else None
+    if not isinstance(last, ModelRequest):
+        return []
+    return [p for p in last.parts if isinstance(p, ToolReturnPart | RetryPromptPart)]
+
+
+def scripted(route: Any, help_text: str) -> FunctionModel:
+    """A FunctionModel that calls ``route(text)``'s tool, then reports its result."""
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        results = _tool_results(messages)
+        if results:
+            text = "\n".join(
+                str(r.content) if isinstance(r, ToolReturnPart) else "That didn't work."
+                for r in results
+            )
+            return ModelResponse(parts=[TextPart(text)])
+        call = route(_last_request_text(messages))
+        if call is None:
+            return ModelResponse(parts=[TextPart(help_text)])
+        name, args = call
+        return ModelResponse(parts=[ToolCallPart(name, args)])
+
+    return FunctionModel(respond, model_name="scripted-demo")
+
+
+# --- the helpdesk agent ----------------------------------------------------------------
+
+TICKETS: dict[int, dict[str, str]] = {}
+_ticket_ids = itertools.count(101)
+
+HELPDESK_HELP = (
+    "I'm a scripted demo agent. Try:\n"
+    '• "what time is it?" (a tool call)\n'
+    '• "who is in this room?" (a tool that reads the room)\n'
+    '• "open a ticket: printer on floor 3 is jammed" (needs approval: react ✅ or ❌)\n'
+    '• "list tickets"'
+)
+
+
+def helpdesk_route(text: str) -> tuple[str, dict[str, Any]] | None:
+    lowered = text.lower()
+    if "ticket" in lowered and ("list" in lowered or "show" in lowered):
+        return "list_tickets", {}
+    if "ticket" in lowered or "issue" in lowered:
+        title = re.split(r"ticket|issue", text, maxsplit=1, flags=re.I)[-1]
+        title = title.strip(" :-,.\u2013\u2014") or "Untitled request"
+        return "open_ticket", {"title": title}
+    if "time" in lowered or "date" in lowered:
+        return "current_time", {}
+    if "who" in lowered or "member" in lowered:
+        return "room_members", {}
+    return None
+
+
+helpdesk: MatrixAgent[None] = MatrixAgent(
+    localpart="helpdesk",
+    display_name="Helpdesk",
+    description="Answers questions and opens tickets (opening one needs approval).",
+    model=MODEL or scripted(helpdesk_route, HELPDESK_HELP),
+    instructions=(
+        "You are the department helpdesk. Be brief. Use your tools to answer questions "
+        "about the time, the room's members and support tickets."
+    ),
+    triggers=[on.mention(), on.direct_message(), on.command("!help")],
+    trust_remote_users=True,
+    approval_power_level=50,
+)
+
+
+@helpdesk.tool_plain
+def current_time() -> str:
+    """The current date and time on the server."""
+    now = dt.datetime.now(dt.UTC)
+    return f"It's {now:%H:%M} UTC on {now:%A %d %B %Y}."
+
+
+@helpdesk.tool
+async def room_members(ctx: RunContext[AgentContext[None]]) -> str:
+    """The users who are joined to this room."""
+    members = await ctx.deps.room.members()
+    return f"{len(members)} members: " + ", ".join(members)
+
+
+@helpdesk.tool(requires_approval=True)  # type: ignore[untyped-decorator]
+async def open_ticket(ctx: RunContext[AgentContext[None]], title: str) -> str:
+    """Open a support ticket with the given title."""
+    ticket_id = next(_ticket_ids)
+    TICKETS[ticket_id] = {"title": title, "requester": ctx.deps.sender}
+    return f"Opened ticket #{ticket_id}: {title}"
+
+
+@helpdesk.tool_plain
+def list_tickets() -> str:
+    """List open support tickets."""
+    if not TICKETS:
+        return "There are no open tickets."
+    return "Open tickets:\n" + "\n".join(
+        f"#{i} {t['title']} (from {t['requester']})" for i, t in TICKETS.items()
+    )
+
+
+# --- the echo agent (threads in group rooms) ---------------------------------------------
+
+echo: MatrixAgent[None] = MatrixAgent(
+    localpart="echo",
+    display_name="Echo",
+    description="Repeats what you say. Mention it in a group room to see a threaded reply.",
+    model=MODEL
+    or FunctionModel(
+        lambda messages, info: ModelResponse(
+            parts=[TextPart(f"You said: {_last_request_text(messages)}")]
+        ),
+        model_name="scripted-echo",
+    ),
+    instructions="Repeat the user's last message back to them, prefixed with 'You said:'.",
+    reply_mode="auto",
+    trust_remote_users=True,
+)
+
+
+# --- the host app ---------------------------------------------------------------------
+
+settings = Settings()
+matrix = MatrixServer(settings)
+matrix.agents.register(helpdesk)  # first use of matrix.agents must come before install()
+matrix.agents.register(echo)
+
+app = FastAPI(title="fast-chat-server demo", docs_url=None, redoc_url=None)
+matrix.install(app, client_prefix=CLIENT_PREFIX)
+
+
+@app.get("/config.json", include_in_schema=False)
+async def client_config() -> JSONResponse:
+    """Runtime configuration for the web client (so one build serves every server)."""
+    return JSONResponse(
+        {
+            "homeserver_url": matrix.client_base_url,
+            "server_name": settings.server_name,
+            "brand": os.environ.get("DEMO_BRAND", settings.server_name),
+        }
+    )
+
+
+web_dir = Path(os.environ.get("DEMO_WEB_DIR", Path(__file__).parents[1] / "vue-client" / "dist"))
+if web_dir.is_dir():
+    app.mount("/", StaticFiles(directory=web_dir, html=True), name="web")
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(
+        app,
+        host=os.environ.get("DEMO_HOST", "127.0.0.1"),
+        port=int(os.environ.get("DEMO_PORT", "8008")),
+        proxy_headers=True,
+        timeout_graceful_shutdown=5,
+    )

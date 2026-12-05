@@ -117,3 +117,28 @@ async def test_tampered_history_is_not_shown(servers: Any, monkeypatch: Any) -> 
     view = await paginate(carol, room, limit=10)
     # The content hash no longer matches: the event is kept, but redacted.
     assert bodies(view) == ["a", "<redacted>", "c"]
+
+
+async def test_sync_marks_the_gap_after_a_federated_join(servers: Any) -> None:
+    """Clients learn there is older history to page back to (and keep prev_batch)."""
+    net, eng, sales = servers
+    alice = await eng.login("alice")
+    carol = await sales.login("carol")
+
+    room = await alice.create_room(name="Deal desk")
+    await alice.send(room, "before carol")
+    await alice.post(f"/v3/rooms/{room}/invite", {"user_id": carol.user_id})
+    await net.settle()
+    since = (await carol.sync())["next_batch"]  # carol knows the room as an invite
+    await carol.post(f"/v3/join/{room}")
+    await net.settle()
+
+    joined = (await carol.sync(since=since))["rooms"]["join"][room]["timeline"]
+    assert joined["limited"] is True
+    assert joined["prev_batch"]
+    assert "before carol" in bodies(await paginate(carol, room, limit=10))
+
+    # A room whose whole history fits in the timeline has no gap.
+    local = (await alice.sync())["rooms"]["join"][room]["timeline"]
+    assert local["events"][0]["type"] == "m.room.create"
+    assert local["limited"] is False

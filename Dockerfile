@@ -1,3 +1,13 @@
+# The example web client, built once and served by examples/demo/server.py.
+FROM node:22-slim AS web
+WORKDIR /web
+COPY examples/vue-client/package.json examples/vue-client/package-lock.json ./
+RUN --mount=type=secret,id=ca_bundle,required=false \
+    if [ -f /run/secrets/ca_bundle ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/ca_bundle; fi; \
+    npm ci --no-audit --no-fund
+COPY examples/vue-client/ ./
+RUN npm run build
+
 FROM python:3.13-slim
 
 ENV PYTHONUNBUFFERED=1 \
@@ -17,6 +27,11 @@ COPY src ./src
 RUN --mount=type=secret,id=ca_bundle,required=false \
     if [ -f /run/secrets/ca_bundle ]; then export SSL_CERT_FILE=/run/secrets/ca_bundle; fi; \
     uv sync --frozen --no-dev --extra all
+
+# The demo host app (scripted agents) and the built client; see examples/demo.
+COPY examples/demo ./examples/demo
+COPY --from=web /web/dist ./web
+ENV DEMO_WEB_DIR=/app/web
 
 RUN useradd --create-home --uid 10001 fcs && mkdir -p /data && chown fcs /data
 USER fcs

@@ -1,0 +1,94 @@
+# Two federating homeservers, each serving the web client and running the scripted
+# demo agents, plus a shared mock GitLab, Postgres and Dragonfly.
+#
+#   docker compose -f examples/demo/docker-compose.yml up --build
+#   (behind a TLS-inspecting proxy, build first, see the Dockerfile:
+#    docker build --secret id=ca_bundle,src=ca.crt -t fast-chat-server:dev .
+#    docker compose -f examples/demo/docker-compose.yml up --no-build)
+#
+#   eng.localhost    http://localhost:8008   sign in as alice, bob or admin
+#   sales.localhost  http://localhost:8009   sign in as carol
+#
+# Use a separate browser profile (or a private window) per user: each tab keeps
+# its session in the origin's local storage.
+x-server: &server
+  build: { context: ../.., dockerfile: Dockerfile }
+  image: fast-chat-server:dev
+  command: ["python", "examples/demo/server.py"]
+  depends_on:
+    postgres: { condition: service_healthy }
+    dragonfly: { condition: service_started }
+    mock-gitlab: { condition: service_started }
+  restart: on-failure
+
+x-common-env: &common-env
+  DEMO_HOST: 0.0.0.0
+  DEMO_PORT: "8008"
+  FCS_FEDERATION__MODE: allowlist
+  FCS_AUTH__GITLAB__ISSUER: http://mock-gitlab:9000
+  FCS_AUTH__GITLAB__CLIENT_ID: fcs
+  FCS_AUTH__GITLAB__CLIENT_SECRET: secret
+  FCS_ENABLE_DOCS: "true"
+
+services:
+  eng:
+    <<: *server
+    ports: ["8008:8008"]
+    environment:
+      <<: *common-env
+      DEMO_BRAND: Engineering
+      FCS_SERVER_NAME: eng.localhost
+      FCS_PUBLIC_BASEURL: http://localhost:8008/chat
+      FCS_DATABASE_URL: postgresql+asyncpg://fcs:fcs@postgres:5432/eng
+      FCS_REDIS_URL: redis://dragonfly:6379/0
+      FCS_FEDERATION__ALLOWLIST: '["sales.localhost"]'
+      FCS_FEDERATION__SERVERS: '{"sales.localhost": "http://sales:8008"}'
+      FCS_AUTH__GITLAB__ALLOWED_GROUPS: '["eng"]'
+      FCS_AUTH__GITLAB__ADMIN_GROUPS: '["eng/chat-admins"]'
+      FCS_AUTH__SSO_REDIRECT_ALLOWLIST: '["http://localhost:8008/*"]'
+      FCS_CORS__ALLOW_ORIGINS: '["http://localhost:8008"]'
+    volumes: ["eng-data:/data"]
+
+  sales:
+    <<: *server
+    ports: ["8009:8008"]
+    environment:
+      <<: *common-env
+      DEMO_BRAND: Sales
+      FCS_SERVER_NAME: sales.localhost
+      FCS_PUBLIC_BASEURL: http://localhost:8009/chat
+      FCS_DATABASE_URL: postgresql+asyncpg://fcs:fcs@postgres:5432/sales
+      FCS_REDIS_URL: redis://dragonfly:6379/1
+      FCS_FEDERATION__ALLOWLIST: '["eng.localhost"]'
+      FCS_FEDERATION__SERVERS: '{"eng.localhost": "http://eng:8008"}'
+      FCS_AUTH__GITLAB__ALLOWED_GROUPS: '["sales"]'
+      FCS_AUTH__GITLAB__ADMIN_GROUPS: '["sales"]'
+      FCS_AUTH__SSO_REDIRECT_ALLOWLIST: '["http://localhost:8009/*"]'
+      FCS_CORS__ALLOW_ORIGINS: '["http://localhost:8009"]'
+    volumes: ["sales-data:/data"]
+
+  mock-gitlab:
+    image: fast-chat-server:dev  # built by the eng service
+    command: ["fcs", "mock-oidc", "--host", "0.0.0.0", "--port", "9000",
+              "--issuer", "http://mock-gitlab:9000", "--browser-url", "http://localhost:9000"]
+    ports: ["9000:9000"]
+
+  postgres:
+    image: postgres:16
+    environment: { POSTGRES_USER: fcs, POSTGRES_PASSWORD: fcs, POSTGRES_DB: eng }
+    volumes:
+      - "pg-data:/var/lib/postgresql/data"
+      - "./initdb:/docker-entrypoint-initdb.d:ro"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "fcs", "-d", "sales"]
+      interval: 2s
+      retries: 30
+
+  dragonfly:
+    image: docker.dragonflydb.io/dragonflydb/dragonfly:latest
+    ulimits: { memlock: -1 }
+
+volumes:
+  eng-data:
+  sales-data:
+  pg-data:

@@ -255,6 +255,13 @@ class SyncService:
         since_typing: int | None,
     ) -> dict[str, Any] | None:
         timeline, limited = await self._timeline(session, room_id, since_pos, to_pos, limit)
+        if since_pos is None and timeline and timeline[0].type != "m.room.create":
+            # A full timeline that doesn't reach back to the room's creation: history
+            # exists that this server hasn't got (a room joined over federation). Mark
+            # the gap so clients keep prev_batch and fetch it with /messages (which
+            # backfills). Without it, matrix-js-sdk drops prev_batch for a room it
+            # already knew, such as one the user had been invited to.
+            limited = True
         timeline_ids = {e.event_id for e in timeline}
         first_pos = timeline[0].stream_ordering if timeline else to_pos + 1
 

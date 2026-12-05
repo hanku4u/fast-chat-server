@@ -1,41 +1,44 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
-import ChatView from "./ChatView.vue";
-import { client, logout, resumeSession, startLogin } from "./matrix";
+import { onMounted, ref, watch } from "vue";
+import AdminView from "./components/admin/AdminView.vue";
+import ChatLayout from "./components/ChatLayout.vue";
+import LoginView from "./components/LoginView.vue";
+import { loadExtras, toast, view } from "./lib/store";
+import { client, config, errorText, loadConfig, ready, resumeSession } from "./lib/session";
 
 const loading = ref(true);
 const error = ref("");
 
 onMounted(async () => {
+  await loadConfig();
+  document.title = config.value.brand;
   try {
     await resumeSession();
   } catch (e) {
-    error.value = String(e);
+    error.value = `Sign-in failed: ${errorText(e)}`;
   } finally {
     loading.value = false;
   }
 });
+
+watch(ready, (isReady) => {
+  if (isReady) void loadExtras();
+});
 </script>
 
 <template>
-  <p v-if="loading">Loading…</p>
-  <div v-else-if="!client" class="login">
-    <h1>Department chat</h1>
-    <p v-if="error" class="error">{{ error }}</p>
-    <button @click="startLogin">Sign in with GitLab</button>
+  <div v-if="loading || (client && !ready)" class="splash">
+    <div class="spinner" />
+    <p class="muted">{{ client ? "Syncing…" : "Loading…" }}</p>
   </div>
-  <div v-else>
-    <header>
-      Signed in as <b>{{ client.getUserId() }}</b>
-      <button @click="logout">Sign out</button>
-    </header>
-    <ChatView />
-  </div>
+  <LoginView v-else-if="!client" :error="error" />
+  <AdminView v-else-if="view === 'admin'" />
+  <ChatLayout v-else />
+  <div v-if="toast" class="toast" :class="{ error: toast.error }" role="status">{{ toast.text }}</div>
 </template>
 
-<style>
-body { font-family: system-ui, sans-serif; margin: 0; }
-header { padding: 0.5rem 1rem; border-bottom: 1px solid #ddd; display: flex; gap: 1rem; align-items: center; }
-.login { max-width: 20rem; margin: 5rem auto; text-align: center; }
-.error { color: #b00020; }
+<style scoped>
+.splash { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.spinner { width: 2rem; height: 2rem; border: 3px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
 </style>

@@ -141,7 +141,7 @@ Prefer it to sleeping.
 | `lint` | ruff check, ruff format check, mypy (strict settings from `pyproject.toml`) |
 | `test` | pytest on six combinations: Python 3.11 and 3.13 on SQLite with the memory bus; 3.13 with SQLite + Redis, Postgres 16 + memory, Postgres + Redis, Postgres + Dragonfly |
 | `e2e` | `npm ci` in `tests/e2e/js`, then `pytest tests/e2e` (matrix-js-sdk) |
-| `example-client` | `npm ci && npm run build` in `examples/vue-client` |
+| `example-client` | `npm ci && npm run build` in `examples/vue-client`, then the browser tests (`npm run test:browser`, Playwright Chromium); screenshots and server logs are uploaded when they fail |
 
 pytest runs with `asyncio_mode = "auto"`, and deprecation warnings raised from
 `fast_chat_server` are errors.
@@ -153,6 +153,16 @@ server process on free ports, then runs `tests/e2e/js/e2e.mjs`, which logs in
 through SSO with `matrix-js-sdk` and exercises rooms, invites, messages, typing, receipts,
 profile changes, media, redaction and back-pagination through the SDK. It is skipped
 unless `node` is installed and `npm ci` has been run in `tests/e2e/js`.
+
+## Browser tests (example client)
+
+`examples/vue-client/tests/run.mjs` starts the mock GitLab and two demo servers
+(`examples/demo/server.py`, SQLite, federating with each other) as processes,
+then drives the built client in Chromium through two scenarios: one server
+(messaging, media, agents with tool approval, admin console) and federation
+(cross-server invite, history before the join, an agent answering a remote
+user). Run them with `npm run build && npm run test:browser` in
+`examples/vue-client`; see its README for options.
 
 ## Writing tests
 

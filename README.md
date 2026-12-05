@@ -23,6 +23,19 @@ Developer documentation, one page per part of the code, is in
 > [`docs/frontend-guide.md`](docs/frontend-guide.md) and the Vue example in
 > [`examples/vue-client`](examples/vue-client).
 
+## Try it
+
+```bash
+docker compose -f examples/demo/docker-compose.yml up --build
+```
+
+This starts two department servers that federate with each other, each serving
+the example web client with two scripted demo agents (no LLM key needed):
+`eng.localhost` on http://localhost:8008 (sign in as alice, bob or admin) and
+`sales.localhost` on http://localhost:8009 (carol). The mock GitLab has no
+passwords. [`examples/demo`](examples/demo) has a tour, and steps to run one
+server without Docker.
+
 ## Mounting into an existing FastAPI app
 
 ```python

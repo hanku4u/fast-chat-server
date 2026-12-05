@@ -2,9 +2,11 @@
 
 fast-chat-server ships no UI. Frontend teams build their own clients against the
 standard [Matrix Client-Server API](https://spec.matrix.org/latest/client-server-api/)
-with [`matrix-js-sdk`](https://github.com/matrix-org/matrix-js-sdk). Everything
-below is covered by the end-to-end test in `tests/e2e/js/e2e.mjs`, which is the
-best runnable reference.
+with [`matrix-js-sdk`](https://github.com/matrix-org/matrix-js-sdk). Two runnable
+references cover everything below. The end-to-end test in `tests/e2e/js/e2e.mjs`
+is the shortest. The example client in [`examples/vue-client`](../examples/vue-client)
+is a complete Vue app; [`examples/demo`](../examples/demo) runs it against two
+federating servers.
 
 ## Local setup
 
@@ -108,9 +110,13 @@ SDK's events; making the client itself reactive is slow and breaks the SDK.
 | Media | `uploadContent`; download with **authenticated** media (`mxcUrlToHttp(..., useAuthentication=true)` and an `Authorization` header) |
 | Discovery | `/.well-known/matrix/client`, `/versions`, `/capabilities`, public room directory |
 
+Rooms can include users from other department servers: invite them by full
+Matrix ID (`@carol:sales.corp.example`). The user directory lists only local
+users, and only once they have signed in.
+
 Not available yet: end-to-end encryption (disabled by policy; `m.room.encryption`
-is rejected), federation with other department servers (Phase 2), push
-notifications, threads aggregation, spaces, Sliding Sync. Presence always
+is rejected), push notifications, server-side relation aggregation (`/relations`,
+`/threads`, bundled edits and reactions), spaces, Sliding Sync. Presence always
 reports `offline`.
 
 ### Media in `<img>` tags
@@ -119,12 +125,38 @@ Media downloads need the access token, so `<img src>` won't work directly. Fetch
 with the header and use an object URL:
 
 ```ts
-const url = client.mxcUrlToHttp(mxc, undefined, undefined, undefined, false, true, true)!;
+// Build the URL from the base URL yourself: mxcUrlToHttp() resolves an absolute
+// path against it and so drops a path prefix such as /chat.
+const [, server, mediaId] = /^mxc:\/\/([^/]+)\/([^/?#]+)$/.exec(mxc)!;
+const url = `${client.baseUrl}/_matrix/client/v1/media/download/${server}/${mediaId}`;
 const blob = await (await fetch(url, {
   headers: { Authorization: `Bearer ${client.getAccessToken()}` },
 })).blob();
 imgEl.src = URL.createObjectURL(blob);
 ```
+
+### Client-side work
+
+The example client does these itself; see `examples/vue-client/src/lib`.
+
+- **Token refresh.** matrix-js-sdk refreshes only OAuth 2 tokens by itself. With
+  SSO login and `refresh_token: true`, call `POST /_matrix/client/v3/refresh`
+  before `expires_in_ms` runs out, then `client.setAccessToken()` (`session.ts`).
+- **Relations.** The server stores reactions, edits (`m.replace`), replies and
+  threads (`m.thread`) as ordinary events and doesn't aggregate them. Build
+  reaction counts, the latest edit and thread summaries from the timeline
+  (`timeline.ts`). Start the client with `threadSupport: false`, so the SDK
+  doesn't call `/threads` or `/relations`.
+- **Unread counts.** Notification counts in `/sync` are always 0. Count
+  messages after your read receipt instead (`room.getEventReadUpTo(userId)`).
+- **Unsent messages.** Pass `pendingEventOrdering: "detached"` to `startClient` to
+  get `room.getPendingEvents()`, so failed sends can be shown and retried.
+  A sent message's status stays `sent` until its remote echo arrives.
+- **No VoIP.** Create the client with `disableVoip: true`: there is no TURN
+  endpoint.
+- **Vue reactivity.** Keep the client out of reactive state. Bump a counter
+  `ref` on SDK events (once per animation frame), and read it in the computeds
+  that read SDK state (`track()` in `session.ts`).
 
 ## Custom events for your app
 
@@ -150,6 +182,7 @@ Mounted next to the client API (`<base_url>/_fcs/v1`):
 |---|---|
 | `GET /_fcs/v1/server` | server name, version, SSO and encryption settings |
 | `GET /_fcs/v1/agents` | LLM agents on this server (when agents are enabled) |
+| `/_fcs/admin/v1/...` | Server administration, for users in the server's admin groups; see [`admin.md`](admin.md) |
 
 With `FCS_ENABLE_DOCS=true`, each API part serves OpenAPI docs, e.g.
 `<base_url>/_matrix/client/docs` and `<base_url>/_fcs/v1/docs`.
@@ -158,5 +191,5 @@ With `FCS_ENABLE_DOCS=true`, each API part serves OpenAPI docs, e.g.
 
 Errors use the Matrix format `{"errcode": "M_FORBIDDEN", "error": "..."}`; the
 SDK raises them as `MatrixError` with `.errcode`. Expired access tokens return
-`M_UNKNOWN_TOKEN` with `soft_logout: true`: refresh with the refresh token
-(the SDK does this automatically when created with `refreshToken`).
+`M_UNKNOWN_TOKEN` with `soft_logout: true`: refresh with the refresh token (see
+*Token refresh* above), or sign in again.
