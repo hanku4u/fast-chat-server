@@ -402,10 +402,13 @@ async def get_visibility(server: Server, room_id: str) -> dict[str, Any]:
 async def set_visibility(
     server: Server, requester: Auth, room_id: str, body: Body
 ) -> dict[str, Any]:
+    visibility = body.get("visibility")
+    if visibility not in ("public", "private"):
+        raise MatrixError(400, ErrCode.INVALID_PARAM, "visibility must be public or private")
     async with server.transaction() as session:
-        await server.rooms.require_membership(session, room_id, requester.user_id)
-        room = await server.events.get_room(session, room_id)
-        room.is_public = body.get("visibility") == "public"
+        await server.rooms.set_directory_visibility(
+            session, room_id, requester, visibility == "public"
+        )
     return {}
 
 

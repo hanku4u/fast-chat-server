@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from fast_chat_server.testing.harness import TestHomeserver
+from fast_chat_server.testing.harness import MatrixTestError, TestHomeserver
 
 
 def receipts_in(sync: dict[str, Any], room_id: str) -> dict[str, Any]:
@@ -76,3 +76,32 @@ async def test_search_wildcards_are_literal(hs: TestHomeserver) -> None:
     # Plain searches still work.
     users = await admin.get("/chat/_fcs/admin/v1/users", params={"search": "alice"})
     assert [u["user_id"] for u in users["users"]] == [alice.user_id]
+
+
+async def test_publishing_to_the_directory_needs_power(hs: TestHomeserver) -> None:
+    """#13: only members who may set the room's address (or server admins) can
+    list a room in the directory or remove it."""
+    alice = await hs.login("alice")
+    bob = await hs.login("bob")
+    admin = await hs.login("admin")
+    room = await alice.create_room(preset="public_chat")
+    await bob.post(f"/v3/join/{room}")
+
+    async def visibility() -> str:
+        return str((await alice.get(f"/v3/directory/list/room/{room}"))["visibility"])
+
+    with pytest.raises(MatrixTestError) as err:
+        await bob.put(f"/v3/directory/list/room/{room}", {"visibility": "public"})
+    assert err.value.status == 403
+    assert await visibility() == "private"
+
+    await alice.put(f"/v3/directory/list/room/{room}", {"visibility": "public"})
+    assert await visibility() == "public"
+    with pytest.raises(MatrixTestError) as err:
+        await bob.put(f"/v3/directory/list/room/{room}", {"visibility": "private"})
+    assert err.value.status == 403
+    assert await visibility() == "public"
+
+    # A server admin needn't be in the room.
+    await admin.put(f"/v3/directory/list/room/{room}", {"visibility": "private"})
+    assert await visibility() == "private"
