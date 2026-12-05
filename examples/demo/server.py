@@ -80,9 +80,7 @@ def _tool_results(messages: list[ModelMessage]) -> list[ToolReturnPart | RetryPr
     return [p for p in last.parts if isinstance(p, ToolReturnPart | RetryPromptPart)]
 
 
-def scripted(
-    route: Any, help_text: str
-) -> FunctionModel:
+def scripted(route: Any, help_text: str) -> FunctionModel:
     """A FunctionModel that calls ``route(text)``'s tool, then reports its result."""
 
     def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -109,10 +107,10 @@ _ticket_ids = itertools.count(101)
 
 HELPDESK_HELP = (
     "I'm a scripted demo agent. Try:\n"
-    "• \"what time is it?\" (a tool call)\n"
-    "• \"who is in this room?\" (a tool that reads the room)\n"
-    "• \"open a ticket: printer on floor 3 is jammed\" (needs approval: react ✅ or ❌)\n"
-    "• \"list tickets\""
+    '• "what time is it?" (a tool call)\n'
+    '• "who is in this room?" (a tool that reads the room)\n'
+    '• "open a ticket: printer on floor 3 is jammed" (needs approval: react ✅ or ❌)\n'
+    '• "list tickets"'
 )
 
 
@@ -122,7 +120,7 @@ def helpdesk_route(text: str) -> tuple[str, dict[str, Any]] | None:
         return "list_tickets", {}
     if "ticket" in lowered or "issue" in lowered:
         title = re.split(r"ticket|issue", text, maxsplit=1, flags=re.I)[-1]
-        title = title.strip(" :-–—,.") or "Untitled request"
+        title = title.strip(" :-,.\u2013\u2014") or "Untitled request"
         return "open_ticket", {"title": title}
     if "time" in lowered or "date" in lowered:
         return "current_time", {}
@@ -160,7 +158,7 @@ async def room_members(ctx: RunContext[AgentContext[None]]) -> str:
     return f"{len(members)} members: " + ", ".join(members)
 
 
-@helpdesk.tool(requires_approval=True)
+@helpdesk.tool(requires_approval=True)  # type: ignore[untyped-decorator]
 async def open_ticket(ctx: RunContext[AgentContext[None]], title: str) -> str:
     """Open a support ticket with the given title."""
     ticket_id = next(_ticket_ids)
