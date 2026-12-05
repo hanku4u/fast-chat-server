@@ -208,10 +208,13 @@ room or user ID. Main series:
 
 | Metric | Labels |
 |---|---|
-| `fcs_http_requests_total`, `fcs_http_request_duration_seconds` | `api` (client, federation, media, admin...), `method`, `route`, `status` |
+| `fcs_info` | `server_name`, `version` (always 1) |
+| `fcs_http_requests_total` | `api` (client, federation, media, admin...), `method`, `route`, `status` |
+| `fcs_http_request_duration_seconds` | `api`, `method`, `route` |
 | `fcs_http_requests_in_flight` | `api` (open `/sync` long-polls included) |
 | `fcs_events_persisted_total` | `source` (local, federation, backfill), `type` |
-| `fcs_federation_outgoing_requests_total`, `..._duration_seconds` | `destination`, `endpoint`, `result` |
+| `fcs_federation_outgoing_requests_total` | `destination`, `endpoint`, `result` |
+| `fcs_federation_outgoing_request_duration_seconds` | `destination`, `endpoint` |
 | `fcs_federation_pdus_received_total` | `origin`, `result` (accepted, rejected) |
 | `fcs_federation_pdus_sent_total`, `fcs_federation_edus_sent_total` | `destination` |
 | `fcs_federation_destination_backing_off` | `destination` (1 while deliveries fail) |
@@ -219,6 +222,9 @@ room or user ID. Main series:
 
 With several worker processes, set `PROMETHEUS_MULTIPROC_DIR` to a shared,
 empty directory: every worker then serves the totals of all of them.
+
+See [`docs/observability.md`](docs/observability.md) for every series, scrape
+config and alert examples.
 
 **OpenTelemetry**: with `tracing.exporter=global` (the default) spans go to the
 tracer provider the host app set up, so they join the host's own traces. Use

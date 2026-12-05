@@ -1,0 +1,461 @@
+# LLM agents
+
+This document describes `src/fast_chat_server/agents/`: how an LLM agent becomes a
+Matrix user, when it runs, what its tools can do, and how runs are recorded,
+approved and observed. The code is the source of truth; `docs/PLAN.md` section 7
+describes the original target design, and some of it is not built (see
+[Limitations](#limitations)).
+
+## Overview
+
+An agent is a local Matrix user (for example `@helpdesk:eng.corp.example`) backed
+by a Pydantic AI `Agent`. The server creates the user, joins rooms when the agent
+is invited, watches every event this process persists, and runs the model when
+one of the agent's triggers matches. Replies are ordinary `m.room.message` events
+sent through the same event pipeline as any user message, so they reach every
+client and federate like any other event.
+
+| File | Contents |
+|---|---|
+| `agents/agent.py` | `MatrixAgent`: configuration plus the wrapped `pydantic_ai.Agent` |
+| `agents/triggers.py` | `Trigger`, `TriggerInput` and the `on.*` constructors |
+| `agents/context.py` | `AgentContext` (`ctx.deps` in tools) and `RoomHandle` |
+| `agents/history.py` | room events to Pydantic AI `ModelMessage`s |
+| `agents/runtime.py` | `AgentRuntime`: provisioning, dispatch, runs, approvals, run records |
+| `agents/api.py` | `GET .../_fcs/v1/agents`, the agent catalogue |
+
+## Enabling agents
+
+Install the extra: `pip install 'fast-chat-server[agents]'` (it pulls in
+`pydantic-ai-slim>=1.0`). Model provider packages (for example the Anthropic or
+OpenAI SDK) are not included in `pydantic-ai-slim`; install what your model needs.
+
+Register agents on the `MatrixServer`:
+
+```python
+matrix.agents.register(helpdesk)
+```
+
+`MatrixServer.agents` (in `app.py`) creates the `AgentRuntime` lazily on first
+access. The runtime's constructor registers the catalogue router with
+`server.add_fcs_router()`, a startup hook, a shutdown hook and an event listener.
+`add_fcs_router()` raises `RuntimeError` once `install()` or `asgi_app` has been
+called, so **touch `matrix.agents` before installing the server into the host
+app**. In practice: build the server, register agents, then call
+`matrix.install(app, ...)`.
+
+`register()` sets `agent.user_id` to `@<localpart>:<server_name>` and raises
+`ValueError` if that user ID is already registered. Registering after startup is
+supported by the runtime (it provisions the user in the background), but only if
+the runtime already existed before `install()`.
+
+## `MatrixAgent`
+
+`MatrixAgent(...)` takes keyword arguments only.
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `localpart` | required | User ID local part; validated with `UserID.parse(..., strict=True)` |
+| `model` | `None` | Any Pydantic AI model name or `Model` instance. Model checks are deferred (`defer_model_check=True`) |
+| `instructions` | `None` | System instructions passed to the Pydantic AI `Agent` |
+| `display_name` | `localpart` | Profile display name; also used by the mention trigger |
+| `description` | `""` | Shown in the agent catalogue |
+| `avatar_url` | `None` | Set on the user's profile when provisioned |
+| `triggers` | `[on.mention(), on.direct_message()]` | When to respond |
+| `deps_factory` | `None` | Builds your dependencies per run (sync or async); exposed as `ctx.deps.app` |
+| `history_limit` | `30` | Maximum earlier messages given to the model |
+| `reply_mode` | `"auto"` | `"thread"`, `"reply"`, `"message"` or `"auto"` |
+| `allowed_rooms` | `None` | A list of room IDs or a predicate `room_id -> bool`; `None` allows all rooms |
+| `trust_remote_users` | `False` | Accept invites from and respond to users on other servers |
+| `approval_power_level` | `50` | Power level needed to approve tool calls |
+| `auto_join` | `True` | Join rooms when invited |
+| `max_runs_per_minute` | `20` | Per agent and room; triggers beyond it are dropped |
+| `usage_limits` | `None` | Pydantic AI `UsageLimits` applied to every run |
+| `agent` | `None` | Adopt an existing `pydantic_ai.Agent` instead of creating one |
+| `**agent_kwargs` | | Forwarded to `pydantic_ai.Agent(...)` when `agent` is not given |
+
+The wrapped agent is available as `.agent`. `MatrixAgent.from_agent(agent,
+localpart=..., **kwargs)` is shorthand for passing `agent=`. When you adopt an
+existing agent, `model`, `instructions` and `agent_kwargs` are ignored; the
+existing agent's tools come along.
+
+`@my_agent.tool` and `@my_agent.tool_plain` delegate to the wrapped agent, with or
+without arguments, so the full Pydantic AI tool API applies, including
+`requires_approval=True`.
+
+Other members used by the runtime and the catalogue: `model_name` (the model's
+`model_name` attribute, or `str(model)`), `room_allowed(room_id)`,
+`build_app_deps(ctx)` and `tools_summary()` (name, description and
+`requires_approval` for every tool in the agent's toolsets).
+
+## Triggers (`triggers.py`)
+
+Triggers are cheap synchronous checks; no model call is made to decide whether
+to answer. Each receives a `TriggerInput` with the `event`, the agent's user ID
+and display name, and the number of joined members in the room. The runtime
+uses the **first** matching trigger in the agent's list.
+
+| Constructor | Matches | Catalogue description |
+|---|---|---|
+| `on.mention()` | An `m.room.message` whose `m.mentions.user_ids` contains the agent, or whose body contains the full user ID, `@localpart` or the display name as a whole word (case-insensitive) | `mention` |
+| `on.direct_message()` | An `m.room.message` in a room with exactly 2 joined members | `direct message` |
+| `on.command(prefix)` | An `m.room.message` whose stripped body equals `prefix` or starts with `prefix + " "` | `command <prefix>` |
+| `on.message()` | Every `m.room.message` | `every message` |
+| `on.event(type, predicate=None)` | Any event of `type` for which `predicate(event)` is true (or always, without a predicate) | `event <type>` |
+
+A trigger can rewrite the prompt with `strip(body, data)`. Only `on.command`
+does: it removes the prefix (if nothing is left, the original body is kept). To
+write your own trigger, subclass `Trigger`, set `description`, and implement
+`matches()` (and optionally `strip()`).
+
+Note that with the default display name (the localpart), the mention trigger
+also matches the bare localpart as a word, for example "helper, restart the api".
+
+## What tools see (`context.py`)
+
+Tools receive `ctx: RunContext[AgentContext[YourDeps]]`. `ctx.deps` is an
+`AgentContext` dataclass:
+
+| Field | Contents |
+|---|---|
+| `server` | The `MatrixServer` (full access; treat it as internal API) |
+| `agent` | The `MatrixAgent` |
+| `room` | A `RoomHandle` for the room of the run, acting as the agent's user |
+| `event` | The triggering event (for a resumed run, the original trigger) |
+| `sender` | The user who triggered the run (for a resumed run, the original requester) |
+| `run_id` | The `agent_runs.run_id` of this run |
+| `app` | What `deps_factory` returned, or `None` |
+| `server_name` | Property: the local server name |
+
+On a resumed run (after an approval), the runtime also sets an undeclared
+attribute `approved_by` with the user ID that approved or denied.
+
+`RoomHandle` is a narrow API for one room. All writes go through
+`server.events.create_event` in a transaction, so they obey the room's auth rules
+and power levels for the agent's user.
+
+| Method | Does |
+|---|---|
+| `send_event(type, content, state_key=None)` | Sends any event; returns the event ID |
+| `send_text(body, **extra)` | `m.room.message` with `msgtype: m.text` |
+| `send_notice(body, **extra)` | `m.room.message` with `msgtype: m.notice` |
+| `react(event_id, key)` | `m.reaction` annotation |
+| `state(type, state_key="")` | Content of a current state event, or `None` |
+| `members()` | Sorted user IDs with `membership: join` |
+| `history(limit=20)` | Recent events in client format, oldest first. Includes every event type and does not filter redacted, rejected or soft-failed events |
+
+## History (`history.py` and `AgentRuntime._history`)
+
+Before a run, the runtime loads `m.room.message` events up to and including the
+trigger (only visible events, via `visible_event()`), newest first, at most
+`history_limit * 4` rows. It then keeps either the thread the reply goes to (the
+root plus events whose `m.relates_to.rel_type` is `m.thread` with that root) or
+only main-timeline messages, and finally the last `history_limit` of those. In
+busy rooms with many threads, the 4x over-fetch can leave fewer than
+`history_limit` messages.
+
+`to_model_messages(events, agent_user_id, names)` converts them:
+
+- Messages from anyone other than the agent become `UserPromptPart`s with the text
+  `"<display name>: <body>"`. Display names come from `m.room.member` state
+  (falling back to the user ID).
+- The agent's own messages become `TextPart`s in a `ModelResponse`.
+- Consecutive messages from the same side are merged, so requests and responses
+  alternate. Leading responses are dropped, since a conversation must start with
+  a request.
+- Only events of type `m.room.message` with a non-empty string `body` are used.
+
+For a command trigger, the last message is rebuilt with the prefix removed. If
+the converted history does not end in a request (for example an `on.event`
+trigger for a non-message event), the runtime adds a prompt
+`"Event received: {...}"` with the event's `type`, `sender`, `state_key` and
+`content` as JSON.
+
+Each run also gets per-run instructions: the agent's display name and user ID,
+the room name (from `m.room.name`, if set), who it is answering, and "Reply with
+the message text only."
+
+## The runtime (`runtime.py`)
+
+### Provisioning
+
+On startup (the hook registered with `server.on_startup`), each registered agent
+is provisioned with `server.auth.ensure_local_user(..., user_type="agent")`; the
+runtime then sets `user_type`, `display_name` and, if given, `avatar_url` on the
+`User` row. Only after that does the runtime start reacting to events.
+
+### Dispatch
+
+`server.add_event_listener()` calls the runtime for every event **this process**
+persists after its transaction commits: local events and accepted events
+received over federation (`persist_federated`). Backfilled events are not passed
+to listeners. Each event is handled in its own `asyncio` task (`_dispatch`);
+exceptions are logged and swallowed.
+
+For each event:
+
+1. **Invites.** An `m.room.member` event whose `state_key` is an agent: if the
+   membership is `invite`, `auto_join` is on, the room is allowed and the sender
+   is trusted, the agent joins with `server.rooms.join`. Nothing else happens for
+   that event.
+2. Events sent by any registered agent are ignored, so agents never answer each
+   other or themselves.
+3. **Approvals.** Reactions, and messages with an `m.in_reply_to` target, are
+   checked against pending approvals first (see below).
+4. **Triggers.** For each agent that is joined to the room, allowed in it, and
+   trusts the sender, the first matching trigger starts a run, unless the agent
+   is rate-limited in that room.
+
+### Remote users
+
+`_sender_trusted()` accepts a sender whose server name is the local server, or
+any sender when the agent has `trust_remote_users=True`. This applies to invites
+and to triggers. The approval check does not look at `trust_remote_users`; it
+only uses power levels.
+
+### Rate limiting
+
+`_rate_ok()` keeps a sliding 60-second window of run start times per
+`(agent, room)` in memory. When the window holds `max_runs_per_minute` entries,
+the trigger is dropped with a warning log; it is not queued. Approvals are not
+rate-limited.
+
+### Serialization and concurrency
+
+`_run_serialized()` takes an `asyncio.Lock` per `(agent user ID, room ID)` and
+then a process-wide `asyncio.Semaphore` (`MAX_CONCURRENCY = 8`, configurable only
+through `AgentRuntime(server, max_concurrency=...)`, which `MatrixServer.agents`
+does not expose). Runs of one agent in one room therefore happen one at a time;
+different rooms and agents run in parallel up to the cap. While a job holds its
+room lock and waits for the semaphore, other jobs for that room wait too.
+
+Within one dispatch task, matching agents run one after another.
+
+### Reply modes
+
+`_reply_relation()` decides how the answer relates to the trigger:
+
+| Mode | Result |
+|---|---|
+| `thread` | `m.thread` relation (with `is_falling_back` and `m.in_reply_to` the trigger). The root is the trigger's thread root, or the trigger itself |
+| `reply` | `m.in_reply_to` the trigger; history still follows the trigger's thread if it has one |
+| `message` | A plain message, unless the trigger is in a thread: then it answers in that thread |
+| `auto` | `message` when the room has at most 2 joined members and the trigger is not in a thread; `thread` otherwise |
+
+While the model runs, the agent shows a typing notification (60 s timeout),
+cleared in a `finally` block.
+
+### Run records (`AgentRun`)
+
+Each run inserts a row in `agent_runs` (`storage/models.py`) with status
+`running`, then `_finish_run()` updates it.
+
+| Column | Meaning |
+|---|---|
+| `run_id` | `secrets.token_hex(8)` |
+| `agent_user_id`, `room_id`, `trigger_event_id`, `requester` | What started it |
+| `status` | `running`, `done`, `awaiting_approval` or `error` |
+| `model` | `MatrixAgent.model_name` at start |
+| `input_tokens`, `output_tokens`, `requests`, `tool_calls` | From Pydantic AI usage, added up across the original and resumed parts of a run |
+| `error` | `repr()` of the exception, or `"cancelled"` |
+| `created_ts`, `finished_ts` | Milliseconds |
+
+On failure, the agent sends an `m.notice` "Sorry, something went wrong while
+answering." and records `status="error"`. If a run is cancelled (shutdown), it is
+recorded as `error`/`cancelled` and no notice is sent. There is no admin API for
+runs yet; query the table directly.
+
+### The `fcs.agent` content field
+
+Every message the runtime sends (`_send`) carries:
+
+```json
+"fcs.agent": {"agent": "@helpdesk:eng.corp.example", "model": "...", "run_id": "...", "status": "done"}
+```
+
+`status` is `done`, `awaiting_approval` or `error`. Final answers use
+`msgtype: m.text`; error notices and approval requests use `m.notice`. Messages a
+tool sends through `RoomHandle` do not carry this field unless the tool adds it.
+
+### Approvals
+
+A tool registered with `requires_approval=True` makes Pydantic AI return
+`DeferredToolRequests` (the runtime runs with `output_type=[str,
+DeferredToolRequests]`). The runtime then:
+
+1. Sends an `m.notice` listing the calls, e.g. `• close_ticket(ticket_id=42)`,
+   with "React with ✅ to approve or ❌ to deny (needs power level N)". The event
+   also carries `fcs.agent.approval_request` with `run_id`, `status`, `tools`
+   (`tool_call_id`, `tool_name`, `args`), `approve_key`, `deny_key` and
+   `min_power_level`, so custom clients can render buttons.
+2. Stores an `AgentPendingApproval` row keyed by the notice's event ID, with the
+   serialized message history and the pending calls. It survives restarts.
+3. Finishes the run record as `awaiting_approval`.
+
+A decision is either an `m.reaction` on the notice or a message whose
+`m.in_reply_to` points at it. Accepted keys (reaction keys as-is; reply bodies
+stripped and lower-cased):
+
+- approve: `✅`, `✔️`, `👍`, `approve`, `approved`, `yes`
+- deny: `❌`, `✖️`, `👎`, `deny`, `denied`, `no`
+
+Anything else falls through to normal trigger handling. The decider must have a
+power level of at least `approval_power_level` in the room; the original
+requester may always **deny**. Unauthorized decisions are logged and ignored (the
+event is consumed, so it does not trigger the agent either). The pending row is
+deleted and the delete's row count checked, so only one decision wins, even
+across workers sharing the database.
+
+The run then resumes under the same `run_id` with `DeferredToolResults`: all
+calls approved, or all denied with `ToolDenied("The tool call was denied by
+<user>.")`. There is no per-call decision. The answer is sent as a reply to the
+approval notice (in the thread, if the run was in one). A resumed run can ask for
+approval again.
+
+Because many clients set `m.in_reply_to` on thread messages as a fallback to the
+latest thread event, a plain "yes" typed in a thread right after the notice can
+count as an approval.
+
+## Agent catalogue (`api.py`)
+
+`GET {client_prefix}/_fcs/v1/agents` (for example `/chat/_fcs/v1/agents`) needs an
+access token. It is mounted in the `_fcs/v1` sub-app via `add_fcs_router()` and
+returns:
+
+```json
+{"agents": [{"user_id": "...", "display_name": "...", "description": "...",
+  "avatar_url": null, "model": "...", "triggers": ["mention", "command !ticket"],
+  "commands": ["!ticket"], "tools": [{"name": "...", "description": "...",
+  "requires_approval": false}], "reply_mode": "auto"}]}
+```
+
+## Observability
+
+- **Metrics**, in `_finish_run()`: `fcs_agent_runs_total{agent, status}` on every
+  status change (so a run that waits for approval counts once as
+  `awaiting_approval` and once more as `done` or `error`),
+  `fcs_agent_run_duration_seconds{agent}` for every final status (measured from
+  `created_ts`, so it includes time spent waiting for approval), and
+  `fcs_agent_tokens_total{agent, kind}` with `kind` `input` or `output`. See
+  `docs/observability.md`.
+- **Tracing**: each `agent.run(...)` gets
+  `capabilities=server.tracing.agent_capabilities()`, a Pydantic AI
+  `Instrumentation` capability using the server's tracer provider, or nothing
+  when tracing is off. Prompts and replies are included only with
+  `tracing.agent_content=true`. Runs also pass
+  `metadata={"fcs.run_id": ..., "matrix.room_id": ...}` to Pydantic AI.
+- **Logs**: logger `fast_chat_server.agents.runtime` (dispatch failures, rate
+  limiting, failed sends, refused approvals).
+
+## Example
+
+```python
+from fastapi import FastAPI
+from pydantic_ai import RunContext
+
+from fast_chat_server import MatrixServer, Settings
+from fast_chat_server.agents import AgentContext, MatrixAgent, on
+
+app = FastAPI()
+matrix = MatrixServer(Settings(server_name="eng.corp.example"))
+
+ops = MatrixAgent(
+    localpart="ops",  # @ops:eng.corp.example
+    display_name="Ops",
+    description="Restarts services on request.",
+    model="anthropic:claude-sonnet-5-5",
+    instructions="You operate the team's services. Be brief.",
+    triggers=[on.mention(), on.direct_message(), on.command("!ops")],
+    approval_power_level=100,
+)
+
+
+@ops.tool(requires_approval=True)
+async def restart_service(ctx: RunContext[AgentContext[None]], name: str) -> str:
+    """Restart a service."""
+    await ctx.deps.room.send_notice(f"Restarting {name} (asked by {ctx.deps.sender})")
+    return f"{name} restarted"
+
+
+matrix.agents.register(ops)    # before install()
+matrix.install(app, client_prefix="/chat")
+```
+
+Testing it without an LLM, as in `tests/integration/test_agents.py`:
+
+```python
+from pydantic_ai.messages import ModelResponse, TextPart
+from pydantic_ai.models.function import FunctionModel
+
+from fast_chat_server.agents import MatrixAgent
+from fast_chat_server.testing.harness import TestHomeserver
+
+async def test_echo(database_url: str) -> None:
+    bot = MatrixAgent(
+        localpart="helper",
+        model=FunctionModel(lambda messages, info: ModelResponse(parts=[TextPart("on it")])),
+    )
+    async with TestHomeserver(database_url=database_url, agents=[bot]) as hs:
+        alice = await hs.login("alice")
+        dm = await alice.create_room(invite=[bot.user_id], is_direct=True)
+        await hs.agents_idle()            # the agent joins
+        await alice.send(dm, "hi")
+        await hs.agents_idle()            # the run finishes
+        events = await alice.messages(dm)
+        reply = [e for e in events if e["sender"] == bot.user_id and e["type"] == "m.room.message"][-1]
+        assert reply["content"]["fcs.agent"]["status"] == "done"
+```
+
+## Waiting and shutdown
+
+`wait_idle(timeout=10.0)` waits until every task the runtime spawned (dispatch,
+provisioning) has finished, raising `TimeoutError("agents still busy")` past the
+deadline. `TestHomeserver.agents_idle()` wraps it. It is meant for tests.
+
+On shutdown, the runtime stops accepting events and cancels all its tasks, then
+waits for them. In-flight `_run` jobs record `error`/`cancelled`.
+
+## Limitations
+
+- **Per-process work.** Listeners, locks, the semaphore and the rate-limit
+  windows are in memory. A job runs in the process that persisted the triggering
+  event, so with several workers, per-(agent, room) ordering and rate limits hold
+  per worker only. Only the approval claim is coordinated through the database.
+  No queue on the bus is used (PLAN 7.3 describes one).
+- **Ordering within a process** is best effort: each event gets its own task,
+  and the task reads room state from the database before reaching the lock.
+- **Lost work.** A run interrupted by a crash stays `running` in `agent_runs`.
+  A resumed run cancelled at shutdown has already deleted its pending approval,
+  so it cannot be approved again, and its record stays `awaiting_approval`.
+- **Resumed runs** do not get the per-run instructions (room name, requester).
+- **Event triggers in message mode.** The `"Event received"` prompt is only added
+  when history does not end in a user message. With `on.event` in a direct
+  message or with `reply_mode="message"`/`"reply"`, a preceding unanswered user
+  message can make the model miss the event entirely.
+- **Approval feedback.** Unauthorized decisions get no reply. The notice text
+  mentions only reactions, though replies work too.
+- Not built yet (PLAN section 7): streaming replies with `m.replace` edits (the
+  `streaming` status), `on.history(...)` options, built-in toolsets, an admin
+  view of runs, per-agent budgets beyond `usage_limits`, and handling of
+  encrypted rooms.
+- The runtime does a current-state read for every persisted event while any
+  agent is registered, whether or not an agent is in the room.
+
+## Tests
+
+`tests/integration/test_agents.py` runs agents end to end with Pydantic AI's
+`FunctionModel` and `TestHomeserver(agents=[...])`:
+
+| Test | Covers |
+|---|---|
+| `test_mention_in_group_room_replies_in_thread` | Auto-join, mention trigger, thread replies, thread history, `fcs.agent` |
+| `test_direct_message_history_and_command` | DM trigger, alternating history, command prefix stripping |
+| `test_tools_get_context_and_app_deps` | `AgentContext`, `deps_factory`, the catalogue endpoint |
+| `test_tool_approval_by_reaction` | Approval notice, power level check, single claim |
+| `test_requester_can_deny` | Deny by reply from the requester |
+| `test_failures_are_reported_and_recorded` | Error notice and `AgentRun` error record |
+| `test_allowed_rooms_and_agent_profile` | `allowed_rooms`, profile provisioning |
+
+`tests/integration/test_observability.py::test_agent_metrics_and_spans` checks
+the agent metrics and that message content stays out of spans by default.
+The module is skipped when `pydantic_ai` is not installed.
