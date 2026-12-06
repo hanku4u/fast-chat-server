@@ -9,6 +9,17 @@ from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
 from sqlalchemy import select
 
+from fast_chat_server.agents.artifacts import (
+    KINDS,
+    MAX_TITLE,
+    Artifact,
+    artifact_content,
+    artifact_filename,
+    new_artifact_id,
+    parse_artifact,
+    read_artifact,
+    room_artifacts,
+)
 from fast_chat_server.services.serialize import EventSerializer
 from fast_chat_server.storage.models import Event
 
@@ -126,6 +137,80 @@ class RoomHandle:
             content["m.relates_to"] = relates_to
         return await self.send_event("m.room.message", content)
 
+    async def send_artifact(
+        self,
+        content: str,
+        *,
+        title: str | None = None,
+        kind: str | None = None,
+        artifact_id: str | None = None,
+        relates_to: dict[str, Any] | None = None,
+        **extra: Any,
+    ) -> Artifact:
+        """Share a document (an artifact) in the room, or a new version of one.
+
+        Without ``artifact_id`` it creates one: ``title`` is required and ``kind``
+        is ``"markdown"`` (default), ``"text"`` or ``"csv"``. With ``artifact_id``
+        it sends the next version of that artifact, keeping its title and kind
+        unless given. Raises ``LookupError`` if the room has no artifact with that
+        id, ``ValueError`` for a bad title or kind, and ``MatrixError`` (413) past
+        the upload limits. Returns the new version.
+        """
+        previous = None
+        if artifact_id is not None:
+            previous = await self.artifact(artifact_id)
+            if previous is None:
+                raise LookupError(f"no document with id {artifact_id} in this room")
+        kind = kind or (previous.kind if previous else "markdown")
+        if kind not in KINDS:
+            raise ValueError(f"kind must be one of {', '.join(KINDS)}")
+        title = (title or (previous.title if previous else "")).strip()[:MAX_TITLE]
+        if not title:
+            raise ValueError("a new document needs a title")
+        artifact_id = artifact_id or new_artifact_id()
+        version = previous.version + 1 if previous else 1
+        raw = content.encode()
+        url = await self.server.media.upload(
+            self.user_id, raw, KINDS[kind][1] + "; charset=utf-8", artifact_filename(title, kind)
+        )
+        message = {
+            **artifact_content(
+                url, len(raw), artifact_id=artifact_id, kind=kind, title=title, version=version
+            ),
+            **extra,
+        }
+        if relates_to:
+            message["m.relates_to"] = relates_to
+        event_id = await self.send_event("m.room.message", message)
+        artifact = parse_artifact(
+            {
+                "type": "m.room.message",
+                "event_id": event_id,
+                "sender": self.user_id,
+                "content": message,
+            }
+        )
+        assert artifact is not None
+        return artifact
+
+    async def artifacts(self) -> list[Artifact]:
+        """The latest version of each artifact in the room, most recently changed first."""
+        return await room_artifacts(self.server, self.room_id)
+
+    async def artifact(self, artifact_id: str) -> Artifact | None:
+        """The latest version of one artifact, or None."""
+        return next((a for a in await self.artifacts() if a.id == artifact_id), None)
+
+    async def read_artifact(self, artifact: Artifact | str) -> str:
+        """The text of an artifact: the latest version (given its id) or the one given.
+        Raises ``LookupError`` if there is no artifact with that id."""
+        if isinstance(artifact, str):
+            found = await self.artifact(artifact)
+            if found is None:
+                raise LookupError(f"no document with id {artifact} in this room")
+            artifact = found
+        return await read_artifact(self.server, artifact)
+
     async def send_notice(self, body: str, **extra: Any) -> str:
         return await self.send_event(
             "m.room.message", {"msgtype": "m.notice", "body": body, **extra}
@@ -205,6 +290,25 @@ class AgentContext(Generic[AppDepsT]):
             filename,
             mimetype=mimetype,
             caption=caption,
+            relates_to=self.reply_relation,
+            **{"fcs.agent": {"agent": self.agent.user_id, "run_id": self.run_id, "status": "file"}},
+        )
+
+    async def send_artifact(
+        self,
+        content: str,
+        *,
+        title: str | None = None,
+        kind: str | None = None,
+        artifact_id: str | None = None,
+    ) -> Artifact:
+        """Share a document, or a new version of one, where the answer goes. See
+        :meth:`RoomHandle.send_artifact`."""
+        return await self.room.send_artifact(
+            content,
+            title=title,
+            kind=kind,
+            artifact_id=artifact_id,
             relates_to=self.reply_relation,
             **{"fcs.agent": {"agent": self.agent.user_id, "run_id": self.run_id, "status": "file"}},
         )

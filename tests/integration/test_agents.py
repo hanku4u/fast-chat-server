@@ -448,3 +448,128 @@ async def test_tools_send_files_next_to_the_answer(database_url: str) -> None:
         with pytest.raises(MatrixError) as too_big:
             await handle.send_file("x" * 2000, "big.txt")
         assert too_big.value.status_code == 413
+
+
+async def test_agents_write_documents_and_work_from_the_latest_version(database_url: str) -> None:
+    seen: list[tuple[str, list[ModelMessage]]] = []
+    returns: list[str] = []
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        done = [p for p in messages[-1].parts if isinstance(p, ToolReturnPart)]
+        if done:
+            returns.append(str(done[0].content))
+            return ModelResponse(parts=[TextPart("Done.")])
+        prompt = last_prompt(messages)
+        seen.append((info.instructions or "", messages))
+        if "draft" in prompt:
+            args = {"title": "Release notes", "content": "# Notes\n- faster sync\n"}
+            return ModelResponse(parts=[ToolCallPart("create_document", args)])
+        doc_id = prompt.rsplit(" ", 1)[-1]
+        if "read" in prompt:
+            return ModelResponse(parts=[ToolCallPart("read_document", {"document_id": doc_id})])
+        new = {"document_id": doc_id, "content": "# Notes\n- faster sync\n- dark theme\n"}
+        return ModelResponse(parts=[ToolCallPart("update_document", new)])
+
+    helper = MatrixAgent(localpart="helper", model=FunctionModel(respond), artifacts=True)
+    assert {t["name"] for t in helper.tools_summary()} == {
+        "create_document",
+        "update_document",
+        "read_document",
+    }
+
+    async with TestHomeserver(database_url=database_url, agents=[helper]) as hs:
+        alice = await hs.login("alice")
+        bob = await hs.login("bob")
+        room = await alice.create_room(name="Team", invite=[bob.user_id, BOT])
+        await bob.post(f"/v3/rooms/{room}/join")
+        await hs.agents_idle()
+
+        # The agent creates a document: a file message with fcs.artifact, in the thread.
+        asked = await alice.send(room, "helper, draft the release notes")
+        await hs.agents_idle()
+        created, answer = agent_messages(await alice.messages(room))
+        content = created["content"]
+        meta = content["fcs.artifact"]
+        doc_id = meta["id"]
+        assert meta == {"id": doc_id, "kind": "markdown", "title": "Release notes", "version": 1}
+        assert content["msgtype"] == "m.file"
+        assert (content["body"], content["filename"]) == ("Release notes", "release-notes.md")
+        assert content["info"] == {"mimetype": "text/markdown; charset=utf-8", "size": 22}
+        assert content["m.relates_to"]["event_id"] == asked
+        assert content["fcs.agent"]["status"] == "file"
+        assert answer["content"]["body"] == "Done."
+        # The room had no documents yet: only the advice on writing them.
+        assert "create_document" in seen[0][0]
+        assert "Documents in this room" not in seen[0][0]
+
+        # Bob saves version 2 (as the web client's editor will), in the main timeline.
+        text = "# Notes\n- faster sync\n- new theme\n"
+        resp = await bob.http.post(
+            "/chat/_matrix/media/v3/upload?filename=release-notes.md",
+            content=text.encode(),
+            headers={"Authorization": f"Bearer {bob.token}", "Content-Type": "text/markdown"},
+        )
+        url = resp.json()["content_uri"]
+        await bob.send(
+            room,
+            {
+                "msgtype": "m.file",
+                "body": "Release notes (version 2)",
+                "filename": "release-notes.md",
+                "url": url,
+                "info": {"mimetype": "text/markdown", "size": len(text)},
+                "fcs.artifact": {**meta, "version": 2},
+            },
+        )
+        room_handle = RoomHandle(hs.server, room, BOT)
+        (latest,) = await room_handle.artifacts()
+        assert (latest.version, latest.sender) == (2, bob.user_id)
+        assert await room_handle.read_artifact(doc_id) == text
+
+        # In the thread, the agent sees the shared document in its history and
+        # Bob's version (the latest) in its instructions; it sends version 3.
+        await alice.send(
+            room,
+            {
+                "msgtype": "m.text",
+                "body": f"helper, add dark theme to {doc_id}",
+                "m.relates_to": {"rel_type": "m.thread", "event_id": asked},
+            },
+        )
+        await hs.agents_idle()
+        instructions, history = seen[1]
+        assert f'<document id="{doc_id}">' in instructions
+        assert "version 2), last changed by Bob Brown" in instructions
+        assert "- new theme" in instructions
+        shared = [
+            p.content
+            for m in history
+            if isinstance(m, ModelResponse)
+            for p in m.parts
+            if isinstance(p, TextPart)
+        ]
+        assert f'[shared document "Release notes" (markdown, id {doc_id}, version 1)]' in shared
+
+        updated_event = agent_messages(await alice.messages(room))[-2]
+        updated, updated_id = updated_event["content"], updated_event["event_id"]
+        assert updated["fcs.artifact"] == {**meta, "version": 3}
+        assert updated["body"] == "Release notes (version 3)"
+        assert updated["m.relates_to"]["event_id"] == asked
+        assert await room_handle.read_artifact(doc_id) == "# Notes\n- faster sync\n- dark theme\n"
+
+        assert returns[-1] == f'Shared document "Release notes" (markdown, id {doc_id}, version 3).'
+
+        # Errors go back to the model as the tool's result, not to the room.
+        for ask, expected in [
+            ("update nope", "Not updated: no document with id nope in this room."),
+            ("read nope", "There is no document with id nope in this room."),
+            (f"read {doc_id}", "- dark theme"),
+        ]:
+            await alice.send(room, f"helper, {ask}")
+            await hs.agents_idle()
+            assert expected in returns[-1]
+
+        # A redacted version doesn't count: the latest is version 2 again.
+        await alice.put(f"/v3/rooms/{room}/redact/{updated_id}/r1", {})
+        restored = await room_handle.artifact(doc_id)
+        assert restored is not None and restored.version == 2

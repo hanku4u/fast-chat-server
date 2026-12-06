@@ -10,6 +10,7 @@ from pydantic_ai import Agent
 from pydantic_ai.usage import UsageLimits
 
 from fast_chat_server.agents.context import AgentContext, AppDepsT
+from fast_chat_server.agents.documents import document_tools
 from fast_chat_server.agents.triggers import Trigger, on
 from fast_chat_server.core.ids import UserID
 
@@ -60,6 +61,10 @@ class MatrixAgent(Generic[AppDepsT]):
             whose access the tools use). ``None``: ``"requester"`` for agents with
             ``connections``, ``"power_level"`` otherwise. Anyone who may approve, and
             the requester, may deny.
+        artifacts: let the model write documents (Markdown, text, CSV) that people
+            can open, download and edit: it gets ``create_document``,
+            ``update_document`` and ``read_document`` tools, and the room's documents
+            (their latest versions) in its instructions.
         agent: adopt an existing ``pydantic_ai.Agent`` instead of creating one.
     """
 
@@ -86,6 +91,7 @@ class MatrixAgent(Generic[AppDepsT]):
         credentials: Credentials | None = None,
         connections: Sequence[str] = (),
         approval_by: Approvers | None = None,
+        artifacts: bool = False,
         agent: Agent[AgentContext[AppDepsT], str] | None = None,
         **agent_kwargs: Any,
     ) -> None:
@@ -116,6 +122,7 @@ class MatrixAgent(Generic[AppDepsT]):
         self.approval_by: Approvers = approval_by or (
             "requester" if self.connections else "power_level"
         )
+        self.artifacts = artifacts
         self.user_id: str | None = None  # set when registered with a server
         if agent is None:
             agent = Agent(
@@ -164,9 +171,15 @@ class MatrixAgent(Generic[AppDepsT]):
         value = self.deps_factory(ctx)
         return await value if inspect.isawaitable(value) else value
 
+    def extra_toolsets(self) -> list[Any]:
+        """Toolsets the server adds to each run (``artifacts``)."""
+        if not self.artifacts:
+            return []
+        return [document_tools()]
+
     def tools_summary(self) -> list[dict[str, Any]]:
         tools = []
-        for toolset in self.agent.toolsets:
+        for toolset in [*self.agent.toolsets, *self.extra_toolsets()]:
             for name, tool in getattr(toolset, "tools", {}).items():
                 tools.append(
                     {

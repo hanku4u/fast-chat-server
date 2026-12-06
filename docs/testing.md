@@ -45,6 +45,7 @@ shares one connection between sessions, which background tasks can disturb.
 | `tests/unit/storage/test_storage.py` | `Database`, models against migrations, and stream allocation on SQLite and Postgres. |
 | `tests/unit/test_bus.py` | Memory and Redis bus implementations. |
 | `tests/unit/test_cli.py` | The `fcs` command: `gen-key`, `retire-key`, `migrate`. |
+| `tests/unit/test_artifacts.py` | The artifact event format: the content of a version, malformed `fcs.artifact` fields, file names from titles. |
 | `tests/unit/test_media_store.py` | The `MediaStore` backends (local and S3) against the same tests: round trips, missing files, replacing, listing keys, bad keys. |
 | `tests/unit/test_media_store_s3.py` | What only the S3 store does: multipart uploads (and aborting failed ones), the key prefix, presigned URLs, settings. |
 | `tests/unit/test_multipart.py` | The federation media `multipart/mixed` reader and writer, including Synapse-style bodies, redirects and size limits. |
@@ -57,7 +58,7 @@ shares one connection between sessions, which background tasks can disturb.
 | `tests/integration/test_federation_backfill.py` | History backfill after a remote join. |
 | `tests/integration/test_federation_fixes.py` | Regression tests for federation bugs #17–#28: extremities, redactions, failing `/state_ids`, bad EDUs, duplicate transactions, EDU retries, new destinations, the stream-position race, key rotation, outlier prev events. |
 | `tests/integration/test_security.py` | Regression tests for the security bugs #5–#16. |
-| `tests/integration/test_agents.py` | The Pydantic AI agent runtime with `FunctionModel`/`TestModel`, including formatted (Markdown) answers and files tools send. |
+| `tests/integration/test_agents.py` | The Pydantic AI agent runtime with `FunctionModel`/`TestModel`, including formatted (Markdown) answers, files tools send, and documents (artifacts) with versions. |
 | `tests/integration/test_agent_providers.py` | Agents on people's own LLM providers, against a fake OpenAI-compatible server: needing a provider, who pays, server-paid agents, the credentials key, keys staying with their base URL, public base URLs, approvals, admin removal and deactivation. |
 | `tests/integration/test_agent_connections.py` | Connections to company services, against fake services: the account API, token checks and auth schemes, tools acting with the asker's token, refused tokens, undeclared connections, approvals by the requester, admin removal and deactivation, settings validation. |
 | `tests/integration/test_example_company_tools.py` | The example GitLab, Jira and Confluence tools (`examples/company_tools`) run by an agent against fake services: requests, results, approvals by the requester, errors. |

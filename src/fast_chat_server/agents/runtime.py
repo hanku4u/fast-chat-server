@@ -33,6 +33,7 @@ from sqlalchemy import delete, select, update
 
 from fast_chat_server.agents.agent import MatrixAgent
 from fast_chat_server.agents.context import AgentContext, RoomHandle
+from fast_chat_server.agents.documents import documents_context, referenced_artifacts
 from fast_chat_server.agents.formatting import markdown_content
 from fast_chat_server.agents.history import message_text, thread_root, to_model_messages
 from fast_chat_server.agents.triggers import Trigger, TriggerInput
@@ -529,6 +530,22 @@ class AgentRuntime:
             f"{names.get(sender, sender)} ({sender}). Reply with the message text only."
         )
 
+    async def _instructions(
+        self,
+        agent: MatrixAgent[Any],
+        ctx: AgentContext[Any],
+        room_name: str | None,
+        sender: str,
+        names: dict[str, str],
+        history_events: list[dict[str, Any]] | None = None,
+    ) -> str:
+        """The per-run instructions, with the room's documents for ``artifacts`` agents."""
+        text = self._run_instructions(agent, room_name, sender, names)
+        if agent.artifacts:
+            referenced = referenced_artifacts(history_events or [])
+            text += "\n\n" + await documents_context(ctx.room, names, referenced)
+        return text
+
     async def _provider_of(self, user_id: str) -> LlmProvider | None:
         if UserID.parse(user_id).server_name != self.server.settings.server_name:
             return None  # people on other servers set up providers there, not here
@@ -720,7 +737,10 @@ class AgentRuntime:
                 model=self.server.llm.build_model(provider) if provider else None,
                 deps=ctx,
                 output_type=[str, DeferredToolRequests],
-                instructions=self._run_instructions(agent, room_name, sender, names),
+                instructions=await self._instructions(
+                    agent, ctx, room_name, sender, names, history_events
+                ),
+                toolsets=agent.extra_toolsets() or None,
                 usage_limits=agent.usage_limits,
                 capabilities=self.server.tracing.agent_capabilities(),
                 metadata={"fcs.run_id": run_id, "matrix.room_id": room_id},
@@ -809,7 +829,10 @@ class AgentRuntime:
                 deps=ctx,
                 output_type=[str, DeferredToolRequests],
                 # The same per-run instructions as the first part of the run.
-                instructions=self._run_instructions(agent, room_name, pending.requester, names),
+                instructions=await self._instructions(
+                    agent, ctx, room_name, pending.requester, names
+                ),
+                toolsets=agent.extra_toolsets() or None,
                 usage_limits=agent.usage_limits,
                 capabilities=self.server.tracing.agent_capabilities(),
                 metadata={"fcs.run_id": run_id, "matrix.room_id": job.room_id},

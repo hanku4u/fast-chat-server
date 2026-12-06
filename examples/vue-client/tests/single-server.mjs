@@ -119,6 +119,15 @@ export async function singleServer(s, { eng }) {
   }
   await s.screenshot(alice, "04c-agent-file");
 
+  // Documents (artifacts) are file messages too: here, until the panel shows them.
+  await composer.fill("write a ticket report");
+  await composer.press("Enter");
+  await alice
+    .locator("article", { hasText: "Ticket report" })
+    .locator("button.file", { hasText: "ticket-report.md" })
+    .waitFor({ timeout: 20000 });
+  await alice.getByText(/Shared document "Ticket report" \(markdown, id \w+, version 1\)/).waitFor({ timeout: 20000 });
+
   // Formatted text from the network is sanitized: no scripts, handlers, images,
   // styles or javascript: links, and reply fallbacks are dropped.
   await alice.evaluate(async () => {

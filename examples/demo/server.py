@@ -121,12 +121,23 @@ HELPDESK_HELP = (
     '- "who is in this room?" (a tool that reads the room)\n'
     '- "open a ticket: printer on floor 3 is jammed" (needs approval: react ✅ or ❌)\n'
     '- "list tickets" (an answer with a table)\n'
-    '- "export tickets" (sends a CSV file)'
+    '- "export tickets" (sends a CSV file)\n'
+    '- "write a ticket report" (a document you can open, download and edit)'
 )
+
+
+def ticket_report() -> str:
+    """The open tickets as a Markdown document."""
+    lines = ["# Ticket report", "", f"{len(TICKETS)} open tickets.", ""]
+    lines += [f"- **#{i}** {t['title']} (from {t['requester']})" for i, t in TICKETS.items()]
+    return "\n".join(lines) + "\n"
 
 
 def helpdesk_route(text: str) -> tuple[str, dict[str, Any]] | None:
     lowered = text.lower()
+    if "ticket" in lowered and "report" in lowered:
+        # A tool every agent made with artifacts=True has.
+        return "create_document", {"title": "Ticket report", "content": ticket_report()}
     if "ticket" in lowered and "export" in lowered:
         return "export_tickets", {}
     if "ticket" in lowered and ("list" in lowered or "show" in lowered):
@@ -154,6 +165,7 @@ helpdesk: MatrixAgent[None] = MatrixAgent(
     triggers=[on.mention(), on.direct_message(), on.command("!help")],
     trust_remote_users=True,
     approval_power_level=50,
+    artifacts=True,  # create_document, update_document, read_document
 )
 
 
@@ -229,6 +241,7 @@ writer: MatrixAgent[None] = MatrixAgent(
     instructions="You help people write: drafts, rewrites and summaries. Be brief.",
     credentials="user",  # the model and key of whoever asks
     trust_remote_users=True,
+    artifacts=True,  # drafts are documents people can open, download and edit
 )
 
 

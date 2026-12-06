@@ -63,6 +63,7 @@ on its own.
    - "open a ticket: printer on floor 3 is jammed": this tool needs approval. Approve or deny it on the card, which reacts ✅ or ❌ on the request.
    - "list tickets" (answered in Markdown, shown as a table)
    - "export tickets" (sends a CSV file to download)
+   - "write a ticket report" (shares a Markdown document, an artifact)
 
    In a group room, add an agent from *Room details* and @mention it, or start a message with `!help`. It answers in a thread. **Echo** repeats what you say.
 
@@ -70,7 +71,8 @@ on its own.
    has `FCS_AGENTS__CREDENTIALS_KEY` (`openssl rand -base64 32`). Each person
    picks OpenAI or an allowed self-hosted server (`FCS_AGENTS__ALLOWED_BASE_URLS`,
    e.g. `'["http://localhost:11434/v1"]'` for Ollama) under *AI provider* in their
-   profile. Until they do, Writer asks them to set one up.
+   profile. Until they do, Writer asks them to set one up. Writer puts drafts in
+   documents (`artifacts=True`).
 
    **Tracker** works with Jira as the person who asks. It is there when the
    server also lists a `jira` service, e.g.
