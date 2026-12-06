@@ -171,14 +171,16 @@ process only: it uses a process-level write lock.
 
 ```
 src/fast_chat_server/
-  app.py            MatrixServer, mounting, lifespan
+  app.py            MatrixServer, mounting, lifespan, shutdown
   settings.py       pydantic-settings configuration (FCS_ env vars)
   cli.py            `fcs` command
   errors.py         MatrixError, ErrCode, error handlers
   observability.py  Prometheus metrics, OpenTelemetry tracing, middleware
+  web.py            serving the bundled web client (`web/`, built at release)
   core/  storage/  bus/  services/  api/  federation/  agents/  testing/
+  media_store/      where media files live: local disk or S3
 tests/
-  unit/             core, storage, bus, CLI
+  unit/             core, storage, bus, CLI, media stores
   integration/      full servers through HTTP (single server and federated pairs)
   e2e/              matrix-js-sdk against real server processes
 examples/vue-client Vue 3 + matrix-js-sdk example web client, with browser tests

@@ -45,14 +45,20 @@ shares one connection between sessions, which background tasks can disturb.
 | `tests/unit/storage/test_storage.py` | `Database`, models against migrations, and stream allocation on SQLite and Postgres. |
 | `tests/unit/test_bus.py` | Memory and Redis bus implementations. |
 | `tests/unit/test_cli.py` | The `fcs` command: `gen-key`, `retire-key`, `migrate`. |
+| `tests/unit/test_media_store.py` | The `MediaStore` backends (local and S3) against the same tests: round trips, missing files, replacing, listing keys, bad keys. |
+| `tests/unit/test_media_store_s3.py` | What only the S3 store does: multipart uploads (and aborting failed ones), the key prefix, presigned URLs, settings. |
+| `tests/unit/test_multipart.py` | The federation media `multipart/mixed` reader and writer, including Synapse-style bodies, redirects and size limits. |
 | `tests/integration/test_app.py` | Mounting, prefixes, well-known, versions, lifespan. |
 | `tests/integration/test_login.py` | SSO flow, group checks, tokens, refresh, logout. |
-| `tests/integration/test_rooms.py` | Rooms, messages, sync, state, media and the rest of the client API. |
+| `tests/integration/test_rooms.py` | Rooms, messages, sync (including long polls ending when shutdown begins), state, media and the rest of the client API. |
+| `tests/integration/test_media.py` | Media through the `MediaStore` interface: streamed downloads, missing files, failed stores, the S3 backend and its redirects, remote copies in S3, `fcs media copy-from-local`, `check` and `purge-remote`. |
+| `tests/integration/test_federated_media.py` | Media across servers: fetching and keeping copies, concurrent requests sharing one fetch, the federation endpoint, failures, redirects, the legacy fallback, expiry, and the remote media admin API. |
 | `tests/integration/test_federation.py` | Two servers: discovery, keys, joins, invites, messages, partitions and recovery. |
 | `tests/integration/test_federation_backfill.py` | History backfill after a remote join. |
 | `tests/integration/test_federation_fixes.py` | Regression tests for federation bugs #17–#28: extremities, redactions, failing `/state_ids`, bad EDUs, duplicate transactions, EDU retries, new destinations, the stream-position race, key rotation, outlier prev events. |
 | `tests/integration/test_security.py` | Regression tests for the security bugs #5–#16. |
 | `tests/integration/test_agents.py` | The Pydantic AI agent runtime with `FunctionModel`/`TestModel`. |
+| `tests/integration/test_agent_providers.py` | Agents on people's own LLM providers, against a fake OpenAI-compatible server: needing a provider, who pays, server-paid agents, the credentials key, keys staying with their base URL, public base URLs, approvals, admin removal and deactivation. |
 | `tests/integration/test_agents_fixes.py` | Regression tests for agent bugs #29–#35: event triggers, approval failures, cancellation and crashes, remote approvers, thread fallbacks, run metrics. |
 | `tests/integration/test_api_ops_fixes.py` | Regression tests for ops, media and API bugs #37–#48: the Docker database path, the removed `--workers` option, startup cleanup, late agent registration, streamed uploads and quotas, 400s for bad input, `/forget`, `publicRooms` totals, remote alias servers. |
 | `tests/integration/test_admin.py` | The admin API. |

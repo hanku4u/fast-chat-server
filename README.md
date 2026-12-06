@@ -174,6 +174,13 @@ matrix.agents.register(helpdesk)  # before the app starts (before or after insta
 - Every run is recorded in the `agent_runs` table, including token usage. Agent
   messages carry an `fcs.agent` field (`run_id`, `status`, `model`) for frontends.
   `GET /chat/_fcs/v1/agents` lists the agents with their triggers and tools.
+- **Who pays for the tokens.** By default every agent runs on the model it was
+  registered with, on your key. With `agents.credentials="user"` (or
+  `MatrixAgent(credentials="user")` for one agent), agents run on the provider and
+  model each person sets up in their profile instead: OpenAI, or an
+  OpenAI-compatible server you allow, such as Ollama. Their API keys are stored
+  encrypted, and people without a provider are asked to set one up. See
+  [`docs/agents.md`](docs/agents.md#peoples-own-providers).
 - Test agents without an LLM using Pydantic AI's `TestModel` or `FunctionModel`
   and `fast_chat_server.testing.harness.TestHomeserver(agents=[...])`, as in
   `tests/integration/test_agents.py`.
@@ -250,7 +257,9 @@ Other servers are found through `federation.servers`, then
 `https://<name>/.well-known/matrix/server`, then `https://<name>:8448`. Users
 invite and join across servers with the normal client API (`#room:sales.corp.example`
 aliases work too). Events to a server that is down are kept and delivered, in
-order, once it is back, even across restarts.
+order, once it is back, even across restarts. Images and files posted on another
+server are fetched from it when someone opens them, and kept until nobody has
+viewed them for `media.remote_cache_days` (see [`docs/media.md`](docs/media.md#media-across-servers)).
 
 `fast_chat_server.testing.harness.FederationNetwork` runs several servers in one
 process for tests, including partitions between them (see
@@ -299,15 +308,20 @@ department's server into the next. Prompts and replies stay out of spans unless
 
 ## Server administration
 
-Users in one of `auth.gitlab.admin_groups` (checked at each sign-in) can use the
-admin API at `{prefix}/_fcs/admin/v1` with their normal access token. Every
-change is recorded in an audit log.
+Server admins use the admin API at `{prefix}/_fcs/admin/v1` with their normal
+access token, or the **Server admin** pages of the bundled web client. GitLab
+users are admins when they are in one of `auth.gitlab.admin_groups` (checked at
+each sign-in); password users when made admins with `fcs user add --admin`,
+`fcs user admin` or the API. Every change is recorded in an audit log.
 
 | Endpoint | What it does |
 | --- | --- |
 | `GET /server` | Version, backends, counts of users, rooms, events, media, failing federation links |
 | `GET /users?search=&deactivated=` | Local users (paged with `limit` and `from`) |
-| `GET /users/{user_id}` | Devices, GitLab identity, rooms |
+| `POST /users` | Create a password user |
+| `GET /users/{user_id}` | Devices, GitLab identity, rooms, the AI provider they set up (never its key) |
+| `POST /users/{user_id}/password`, `/admin` | Set a password; grant or remove admin rights |
+| `DELETE /users/{user_id}/llm` | Remove the AI provider and API key they set up |
 | `POST /users/{user_id}/deactivate` | Revoke all tokens, leave all rooms (`{"leave_rooms": false}` to keep them); signing in again is refused even if GitLab allows it |
 | `POST /users/{user_id}/reactivate` | Allow signing in again |
 | `POST /users/{user_id}/logout` | Revoke every token of the user |
@@ -318,12 +332,14 @@ change is recorded in an audit log.
 | `GET /media?user_id=&quarantined=` | Uploaded media |
 | `POST /media/{media_id}/quarantine`, `/unquarantine` | Hide or restore a file |
 | `DELETE /media/{media_id}` | Delete the file |
+| `GET /media/remote`, `POST /media/remote/purge` | Copies of other servers' media: list, quarantine, delete, expire |
 | `GET /federation/destinations` | Per-server delivery status: failures, backoff, stream lag |
 | `POST /federation/destinations/{server}/retry` | Retry a server now instead of waiting for the backoff |
 | `GET /audit?target=` | Who changed what, newest first |
 
-Admin status itself is managed in GitLab, not through this API. A shutdown
-only affects this server's users: members on other servers stay in the room.
+A change to a GitLab user's admin rights lasts until their next sign-in, when
+their groups decide again. A shutdown only affects this server's users: members
+on other servers stay in the room. Every endpoint is in [`docs/admin.md`](docs/admin.md).
 
 ## Known limitations of the prototype
 
