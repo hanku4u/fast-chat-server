@@ -106,6 +106,19 @@ export async function singleServer(s, { eng }) {
   await table.locator("th", { hasText: "Ticket" }).waitFor();
   await s.screenshot(alice, "04b-markdown");
 
+  // Agents send files: a CSV with a caption, downloaded like any attachment.
+  await composer.fill("export tickets");
+  await composer.press("Enter");
+  const file = alice.locator("article", { hasText: "Open tickets" }).locator("button.file", { hasText: "tickets.csv" });
+  await file.waitFor({ timeout: 20000 });
+  await alice.getByText("Sent tickets.csv (1 tickets).").waitFor({ timeout: 20000 });
+  const [download] = await Promise.all([alice.waitForEvent("download"), file.click()]);
+  const csv = await streamText(await download.createReadStream());
+  if (download.suggestedFilename() !== "tickets.csv" || !csv.includes('"printer on floor 3 is jammed"')) {
+    throw new Error(`unexpected download ${download.suggestedFilename()}: ${csv}`);
+  }
+  await s.screenshot(alice, "04c-agent-file");
+
   // Formatted text from the network is sanitized: no scripts, handlers, images,
   // styles or javascript: links, and reply fallbacks are dropped.
   await alice.evaluate(async () => {
@@ -245,4 +258,10 @@ export async function singleServer(s, { eng }) {
   await admin.getByText("diagram.png").first().waitFor();
   await admin.getByRole("button", { name: "Audit log", exact: true }).click();
   await s.screenshot(admin, "06-admin");
+}
+
+async function streamText(stream) {
+  const chunks = [];
+  for await (const chunk of stream) chunks.push(chunk);
+  return Buffer.concat(chunks).toString("utf8");
 }

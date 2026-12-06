@@ -120,12 +120,15 @@ HELPDESK_HELP = (
     '- "what time is it?" (a tool call)\n'
     '- "who is in this room?" (a tool that reads the room)\n'
     '- "open a ticket: printer on floor 3 is jammed" (needs approval: react ✅ or ❌)\n'
-    '- "list tickets" (an answer with a table)'
+    '- "list tickets" (an answer with a table)\n'
+    '- "export tickets" (sends a CSV file)'
 )
 
 
 def helpdesk_route(text: str) -> tuple[str, dict[str, Any]] | None:
     lowered = text.lower()
+    if "ticket" in lowered and "export" in lowered:
+        return "export_tickets", {}
     if "ticket" in lowered and ("list" in lowered or "show" in lowered):
         return "list_tickets", {}
     if "ticket" in lowered or "issue" in lowered:
@@ -184,6 +187,18 @@ def list_tickets() -> str:
     # Markdown: agents' answers are rendered (here, as a table).
     rows = "\n".join(f"| #{i} | {t['title']} | `{t['requester']}` |" for i, t in TICKETS.items())
     return f"**{len(TICKETS)} open:**\n\n| Ticket | Title | From |\n|---|---|---|\n{rows}"
+
+
+@helpdesk.tool
+async def export_tickets(ctx: RunContext[AgentContext[None]]) -> str:
+    """Send the open tickets as a CSV file."""
+    lines = ["ticket,title,requester"]
+    for ticket_id, t in TICKETS.items():
+        title = t["title"].replace('"', '""')
+        lines.append(f'{ticket_id},"{title}",{t["requester"]}')
+    # Into the same thread (or as a reply) as the answer.
+    await ctx.deps.send_file("\n".join(lines) + "\n", "tickets.csv", caption="Open tickets")
+    return f"Sent tickets.csv ({len(TICKETS)} tickets)."
 
 
 # --- the echo agent (threads in group rooms) ---------------------------------------------

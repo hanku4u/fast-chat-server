@@ -408,7 +408,9 @@ Tools receive `ctx: RunContext[AgentContext[YourDeps]]`. `ctx.deps` is an
 | `sender` | The user who triggered the run (for a resumed run, the original requester) |
 | `run_id` | The `agent_runs.run_id` of this run |
 | `app` | What `deps_factory` returned, or `None` |
+| `reply_relation` | The `m.relates_to` the answer will use (its thread, or a reply), or `None` |
 | `server_name` | Property: the local server name |
+| `send_file(data, filename, mimetype=None, caption=None)` | Async: sends a file where the answer goes (see [Sending files](#sending-files)) |
 | `connection(service_id)` | Async: the requester's `ServiceConnection` to a company service ([Connections](#connections-to-company-services)) |
 
 On a resumed run (after an approval), the runtime also sets an undeclared
@@ -424,10 +426,46 @@ and power levels for the agent's user.
 | `send_text(body, **extra)` | `m.room.message` with `msgtype: m.text` |
 | `send_markdown(body, **extra)` | `m.text` with `body` and, when it has formatting, its HTML rendering as `formatted_body` |
 | `send_notice(body, **extra)` | `m.room.message` with `msgtype: m.notice` |
+| `send_file(data, filename, *, mimetype=None, caption=None, relates_to=None, **extra)` | Uploads `data` as the agent and sends it as `m.file` (`m.image`, `m.video`, `m.audio` by type); see [Sending files](#sending-files) |
 | `react(event_id, key)` | `m.reaction` annotation |
 | `state(type, state_key="")` | Content of a current state event, or `None` |
 | `members()` | Sorted user IDs with `membership: join` |
 | `history(limit=20)` | Recent events in client format, oldest first. Includes every event type and does not filter redacted, rejected or soft-failed events |
+
+### Sending files
+
+Tools can send documents, exports and images people download from the chat:
+
+```python
+@agent.tool
+async def export_tickets(ctx: RunContext[AgentContext[None]]) -> str:
+    """Send the open tickets as a CSV file."""
+    csv = "ticket,title\n" + "\n".join(f"{t.id},{t.title}" for t in await open_tickets())
+    await ctx.deps.send_file(csv, "tickets.csv", caption="Open tickets")
+    return "Sent tickets.csv."
+```
+
+- `ctx.deps.send_file` sends it **where the answer goes**: in the same thread, or
+  as a reply, so it shows up next to the agent's answer (sent before it). It
+  carries `fcs.agent` with `status: "file"` and the `run_id`.
+  `ctx.deps.room.send_file` sends to the room's main timeline unless given
+  `relates_to`.
+- `data` is `bytes`, or `str` (sent as UTF-8). The content type comes from the
+  file name unless `mimetype` is given (`.md`, `.csv`, `.txt`, `.json` are known
+  everywhere; text gets `charset=utf-8`).
+- The message is a standard Matrix file message, so every client shows a
+  download, and the file federates like any upload:
+
+  ```json
+  {"msgtype": "m.file", "body": "Open tickets", "filename": "tickets.csv",
+   "url": "mxc://eng.corp.example/AbC...", "info": {"mimetype": "text/csv; charset=utf-8", "size": 79}}
+  ```
+
+  `body` is the caption, or the file name without one. Images get `m.image`
+  and, for PNG and GIF, their width and height (`info.w`, `info.h`).
+- The upload is the agent user's: it counts against `media.max_upload_bytes` and
+  `media.max_bytes_per_user`, and raises `MatrixError` (413) past them, which
+  ends the run with an error. Catch it to tell the model instead.
 
 ## History (`history.py` and `AgentRuntime._history`)
 

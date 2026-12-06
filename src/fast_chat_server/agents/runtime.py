@@ -498,7 +498,13 @@ class AgentRuntime:
                 run.tool_calls += int(getattr(usage, "tool_calls", 0) or 0)
 
     async def _context(
-        self, agent: MatrixAgent[Any], room_id: str, event: dict[str, Any], sender: str, run_id: str
+        self,
+        agent: MatrixAgent[Any],
+        room_id: str,
+        event: dict[str, Any],
+        sender: str,
+        run_id: str,
+        relation: dict[str, Any] | None = None,
     ) -> AgentContext[Any]:
         assert agent.user_id is not None
         ctx: AgentContext[Any] = AgentContext(
@@ -508,6 +514,7 @@ class AgentRuntime:
             event=event,
             sender=sender,
             run_id=run_id,
+            reply_relation=relation,
         )
         ctx.app = await agent.build_app_deps(ctx)
         return ctx
@@ -697,7 +704,7 @@ class AgentRuntime:
                         agent.user_id,
                         names,
                     )
-            ctx = await self._context(agent, room_id, event, sender, run_id)
+            ctx = await self._context(agent, room_id, event, sender, run_id, relation)
             room_name = (await ctx.room.state("m.room.name") or {}).get("name")
             prompt = None
             if message_text(event) is None or not history:
@@ -788,7 +795,9 @@ class AgentRuntime:
         started = time.monotonic()
         await self.server.typing.set_typing(job.room_id, agent.user_id, True, 60_000)
         try:
-            ctx = await self._context(agent, job.room_id, trigger, pending.requester, run_id)
+            ctx = await self._context(
+                agent, job.room_id, trigger, pending.requester, run_id, relation
+            )
             ctx.approved_by = decided_by  # type: ignore[attr-defined]
             names = await self._names(job.room_id)
             room_name = (await ctx.room.state("m.room.name") or {}).get("name")

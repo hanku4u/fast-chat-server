@@ -179,6 +179,8 @@ function readerName(userId: string): string {
         <button v-else class="file" @click="download">
           📎 <span>{{ item.media.name }}</span> <span class="muted small">{{ formatSize(item.media.size) }}</span>
         </button>
+        <!-- A caption: body differs from the file name (Matrix's convention). -->
+        <p v-if="item.body && item.body !== item.media.name" class="body caption">{{ item.body }}</p>
       </template>
       <div v-else-if="richHtml" class="body rich" :class="{ emote: item.msgtype === 'm.emote' }">
         <span v-if="item.msgtype === 'm.emote'">* {{ senderName }} </span>
