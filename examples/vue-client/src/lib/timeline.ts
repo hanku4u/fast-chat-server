@@ -51,6 +51,8 @@ export interface MessageItem {
   ts: number;
   msgtype: string;
   body: string;
+  /** The formatted_body (HTML, unsanitized: sanitize before showing it), if any. */
+  html?: string;
   edited: boolean;
   redacted: boolean;
   pending: boolean;
@@ -252,6 +254,10 @@ export function buildTimeline(room: Room, myUserId: string): BuiltTimeline {
       ts: event.getTs(),
       msgtype: redacted ? "m.text" : String(content.msgtype ?? "m.text"),
       body: redacted ? "" : stripReplyFallback(String(content.body ?? "")),
+      html:
+        !redacted && content.format === "org.matrix.custom.html" && typeof content.formatted_body === "string"
+          ? content.formatted_body
+          : undefined,
       edited: !!edit,
       redacted,
       pending: !!event.status && event.status !== EventStatus.SENT,

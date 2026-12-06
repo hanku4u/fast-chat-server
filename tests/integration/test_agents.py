@@ -24,6 +24,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from fast_chat_server.agents import AgentContext, MatrixAgent, on
+from fast_chat_server.agents.context import RoomHandle
 from fast_chat_server.testing.harness import TestHomeserver
 from tests.conftest import reset_postgres
 
@@ -314,3 +315,63 @@ async def test_allowed_rooms_and_agent_profile(database_url: str) -> None:
         await hs.agents_idle()
         state = await alice.get(f"/v3/rooms/{dm}/state/m.room.member/{BOT}")
         assert state["membership"] == "invite"  # not allowed here: never joined
+
+
+async def test_answers_carry_their_markdown_as_html(database_url: str) -> None:
+    answers = iter(
+        [
+            "**Done.** Results:\n\n| Job | State |\n|---|---|\n| build | ok |\n\n"
+            "<script>alert(1)</script> [docs](https://docs.example) [x](javascript:alert(1))",
+            "Just plain text,\non two lines.",
+        ]
+    )
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[TextPart(next(answers))])
+
+    helper = MatrixAgent(localpart="helper", model=FunctionModel(respond))
+    async with TestHomeserver(database_url=database_url, agents=[helper]) as hs:
+        alice = await hs.login("alice")
+        dm = await alice.create_room(invite=[BOT], is_direct=True, preset="trusted_private_chat")
+        await hs.agents_idle()
+        await alice.send(dm, "status?")
+        await hs.agents_idle()
+        await alice.send(dm, "and now?")
+        await hs.agents_idle()
+        formatted, plain = (r["content"] for r in agent_messages(await alice.messages(dm)))
+
+        # The body keeps the Markdown; formatted_body has it rendered, safely.
+        assert formatted["body"].startswith("**Done.** Results:")
+        assert formatted["format"] == "org.matrix.custom.html"
+        html = formatted["formatted_body"]
+        assert html.startswith("<p><strong>Done.</strong> Results:</p>\n<table>")
+        assert "<td>build</td>" in html
+        assert "&lt;script&gt;" in html and "<script" not in html
+        assert '<a href="https://docs.example">docs</a>' in html
+        assert 'href="javascript' not in html  # left as text, not a link
+        # Nothing to format: no formatted_body.
+        assert plain["body"] == "Just plain text,\non two lines."
+        assert "formatted_body" not in plain and "format" not in plain
+
+        # Tools can send Markdown too (ctx.deps.room.send_markdown).
+        await RoomHandle(hs.server, dm, BOT).send_markdown("- one\n- two")
+        sent = agent_messages(await alice.messages(dm))[-1]["content"]
+        assert sent["formatted_body"] == "<ul>\n<li>one</li>\n<li>two</li>\n</ul>"
+        assert sent["msgtype"] == "m.text"
+
+
+async def test_markdown_can_be_turned_off(database_url: str) -> None:
+    helper = MatrixAgent(
+        localpart="helper",
+        model=FunctionModel(lambda m, i: ModelResponse(parts=[TextPart("**bold**")])),
+        markdown=False,
+    )
+    async with TestHomeserver(database_url=database_url, agents=[helper]) as hs:
+        alice = await hs.login("alice")
+        dm = await alice.create_room(invite=[BOT], is_direct=True, preset="trusted_private_chat")
+        await hs.agents_idle()
+        await alice.send(dm, "hi")
+        await hs.agents_idle()
+        [reply] = agent_messages(await alice.messages(dm))
+        assert reply["content"]["body"] == "**bold**"
+        assert "formatted_body" not in reply["content"]

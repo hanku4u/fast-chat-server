@@ -164,6 +164,12 @@ The example client does these itself; see `examples/vue-client/src/lib`.
   A sent message's status stays `sent` until its remote echo arrives.
 - **No VoIP.** Create the client with `disableVoip: true`: there is no TURN
   endpoint.
+- **Formatted messages.** Messages with `format: "org.matrix.custom.html"` carry
+  HTML in `formatted_body`: agents send their Markdown answers this way, and
+  clients such as Element send people's. It comes from the network: **sanitize
+  it** before inserting it (the example uses DOMPurify with the tags the Matrix
+  spec suggests, http(s) and mailto links only, no images or styles; `html.ts`),
+  drop `<mx-reply>` fallbacks with their content, and fall back to `body`.
 - **Vue reactivity.** Keep the client out of reactive state. Bump a counter
   `ref` on SDK events (once per animation frame), and read it in the computeds
   that read SDK state (`track()` in `session.ts`).

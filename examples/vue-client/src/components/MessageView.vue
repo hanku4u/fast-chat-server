@@ -3,6 +3,7 @@ import { EventType, RelationType, type Room } from "matrix-js-sdk";
 import { computed, inject, ref, watchEffect } from "vue";
 import ApprovalCard from "./ApprovalCard.vue";
 import UserAvatar from "./UserAvatar.vue";
+import { sanitizeHtml } from "../lib/html";
 import { formatSize, mediaUrl } from "../lib/media";
 import { errorText, me, track } from "../lib/session";
 import {
@@ -87,7 +88,10 @@ async function download(): Promise<void> {
   }
 }
 
-// Text with links and mentions (rendered as text nodes: no HTML from the network).
+// Formatted text (headings, lists, tables, code), sanitized: it comes from the network.
+const richHtml = computed(() => (props.item.html && !props.item.media ? sanitizeHtml(props.item.html) : ""));
+
+// Plain text with links and mentions (rendered as text nodes: no HTML from the network).
 const segments = computed(() => {
   const parts: { text: string; kind: "text" | "link" | "mention" }[] = [];
   const re = /(https?:\/\/[^\s<]+)|(@[a-z0-9._=\-/]+:[a-z0-9.\-]+(?::\d+)?)/gi;
@@ -176,6 +180,12 @@ function readerName(userId: string): string {
           📎 <span>{{ item.media.name }}</span> <span class="muted small">{{ formatSize(item.media.size) }}</span>
         </button>
       </template>
+      <div v-else-if="richHtml" class="body rich" :class="{ emote: item.msgtype === 'm.emote' }">
+        <span v-if="item.msgtype === 'm.emote'">* {{ senderName }} </span>
+        <!-- eslint-disable-next-line vue/no-v-html -- sanitized by sanitizeHtml -->
+        <div class="md" v-html="richHtml" />
+        <span v-if="item.edited" class="edited">(edited)</span>
+      </div>
       <p v-else class="body" :class="{ emote: item.msgtype === 'm.emote' }">
         <template v-if="item.msgtype === 'm.emote'">* {{ senderName }} </template>
         <template v-for="(seg, i) in segments" :key="i">
@@ -260,6 +270,32 @@ function readerName(userId: string): string {
 .edited { color: var(--muted); font-size: 0.7rem; margin-left: 0.3rem; }
 .mention { background: var(--accent-soft); color: var(--accent-text); border-radius: 3px; padding: 0 0.2rem; font-weight: 500; }
 .mention.me { background: var(--warn-soft); color: var(--warn); }
+/* Formatted text (sanitized HTML: styled with :deep, since it isn't in this template). */
+.rich { white-space: normal; }
+.md :deep(> :first-child) { margin-top: 0; }
+.md :deep(> :last-child) { margin-bottom: 0; }
+.md :deep(p) { margin: 0 0 0.5rem; }
+.md :deep(h1), .md :deep(h2), .md :deep(h3), .md :deep(h4), .md :deep(h5), .md :deep(h6) {
+  margin: 0.75rem 0 0.35rem; line-height: 1.25;
+}
+.md :deep(h1) { font-size: 1.3rem; }
+.md :deep(h2) { font-size: 1.15rem; }
+.md :deep(h3) { font-size: 1.02rem; }
+.md :deep(h4), .md :deep(h5), .md :deep(h6) { font-size: 0.95rem; }
+.md :deep(ul), .md :deep(ol) { margin: 0.25rem 0 0.5rem; padding-left: 1.4rem; }
+.md :deep(li) { margin: 0.1rem 0; }
+.md :deep(blockquote) { margin: 0.35rem 0; padding: 0.1rem 0 0.1rem 0.75rem; border-left: 3px solid var(--border-strong); color: var(--muted); }
+.md :deep(code) { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85em; background: var(--panel-alt); border-radius: 4px; padding: 0.1rem 0.3rem; }
+.md :deep(pre) {
+  background: var(--panel-alt); border: 1px solid var(--border); border-radius: 6px; padding: 0.6rem 0.75rem;
+  overflow-x: auto; margin: 0.35rem 0 0.5rem; max-width: 100%;
+}
+.md :deep(pre code) { background: none; padding: 0; font-size: 0.85rem; white-space: pre; }
+.md :deep(table) { border-collapse: collapse; margin: 0.35rem 0 0.5rem; display: block; overflow-x: auto; max-width: 100%; }
+.md :deep(th), .md :deep(td) { border: 1px solid var(--border-strong); padding: 0.3rem 0.6rem; text-align: left; }
+.md :deep(th) { background: var(--panel-alt); font-weight: 600; }
+.md :deep(hr) { border: none; border-top: 1px solid var(--border); margin: 0.6rem 0; }
+.md :deep(a.mention) { background: var(--accent-soft); color: var(--accent-text); border-radius: 3px; padding: 0 0.2rem; font-weight: 500; text-decoration: none; }
 .quote { display: block; border-left: 3px solid var(--quote-bar); padding: 0.1rem 0.5rem; margin: 0.15rem 0; color: var(--muted); text-decoration: none; font-size: 0.88em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 36rem; }
 .image img { max-width: min(24rem, 100%); max-height: 20rem; border-radius: 8px; margin-top: 0.25rem; cursor: zoom-in; display: block; }
 .placeholder { width: min(16rem, 100%); background: var(--placeholder); border-radius: 8px; margin-top: 0.25rem; }

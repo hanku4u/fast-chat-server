@@ -20,6 +20,7 @@ client and federate like any other event.
 | `agents/agent.py` | `MatrixAgent`: configuration plus the wrapped `pydantic_ai.Agent` |
 | `agents/triggers.py` | `Trigger`, `TriggerInput` and the `on.*` constructors |
 | `agents/context.py` | `AgentContext` (`ctx.deps` in tools) and `RoomHandle` |
+| `agents/formatting.py` | Markdown to the HTML `formatted_body` of agent messages |
 | `agents/history.py` | room events to Pydantic AI `ModelMessage`s |
 | `agents/runtime.py` | `AgentRuntime`: provisioning, dispatch, runs, approvals, run records |
 | `agents/api.py` | `GET .../_fcs/v1/agents`, the agent catalogue; `.../_fcs/v1/account/llm`, the caller's own provider; `.../_fcs/v1/account/connections`, their connections to company services |
@@ -31,7 +32,7 @@ client and federate like any other event.
 
 Install the extra: `pip install 'fast-chat-server[agents]'` (it pulls in
 `pydantic-ai-slim[openai]>=1.0`: the OpenAI SDK is what people's own providers
-run on). Other model provider packages (for example the Anthropic SDK) are not
+run on; and `markdown-it-py`, which renders agents' answers as HTML). Other model provider packages (for example the Anthropic SDK) are not
 included; install what your agents' own models need.
 
 Register agents on the `MatrixServer`:
@@ -75,6 +76,7 @@ the runtime already existed before startup.
 | `auto_join` | `True` | Join rooms when invited |
 | `max_runs_per_minute` | `20` | Per agent and room; triggers beyond it are dropped |
 | `usage_limits` | `None` | Pydantic AI `UsageLimits` applied to every run |
+| `markdown` | `True` | Send answers with their Markdown rendered as HTML (`formatted_body`), see [Formatted answers](#formatted-answers) |
 | `credentials` | `None` | `"server"`: run on `model` (the operator's key). `"user"`: run on the provider and model of the person asking ([People's own providers](#peoples-own-providers)); `model` is then not used. `None`: the `agents.credentials` setting |
 | `connections` | `()` | Ids of company services (`agents.connections`) the agent needs; people who haven't connected them are asked to first ([Connections](#connections-to-company-services)) |
 | `approval_by` | `None` | Who may approve tool calls: `"power_level"` (anyone with `approval_power_level`) or `"requester"` (only the person who asked). `None`: `"requester"` for agents with `connections`, else `"power_level"` |
@@ -420,6 +422,7 @@ and power levels for the agent's user.
 |---|---|
 | `send_event(type, content, state_key=None)` | Sends any event; returns the event ID |
 | `send_text(body, **extra)` | `m.room.message` with `msgtype: m.text` |
+| `send_markdown(body, **extra)` | `m.text` with `body` and, when it has formatting, its HTML rendering as `formatted_body` |
 | `send_notice(body, **extra)` | `m.room.message` with `msgtype: m.notice` |
 | `react(event_id, key)` | `m.reaction` annotation |
 | `state(type, state_key="")` | Content of a current state event, or `None` |
@@ -569,6 +572,29 @@ Every message the runtime sends (`_send`) carries:
 answered: the requester's own for agents on people's providers. Final answers use
 `msgtype: m.text`; error notices and approval requests use `m.notice`. Messages a
 tool sends through `RoomHandle` do not carry this field unless the tool adds it.
+
+### Formatted answers
+
+Models answer in Markdown. An answer keeps it as `body` (the plain-text
+fallback, and what agents read back in their history) and, when it has any
+formatting (emphasis, lists, headings, tables, code, links), adds the HTML
+rendering as Matrix clients expect it:
+
+```json
+{"msgtype": "m.text",
+ "body": "**2 open:**\n\n| Ticket | Title |\n|---|---|\n| #101 | Printer jammed |",
+ "format": "org.matrix.custom.html",
+ "formatted_body": "<p><strong>2 open:</strong></p>\n<table>...</table>"}
+```
+
+- CommonMark with tables and strikethrough, rendered by `markdown-it-py` (part of
+  the `agents` extra), with single line breaks kept.
+- Raw HTML in the model's text is escaped, never passed through, and links keep
+  only safe schemes (no `javascript:`). Clients must still sanitize
+  `formatted_body` like any message's: the example client does.
+- Text without formatting gets no `formatted_body`.
+- `MatrixAgent(markdown=False)` sends plain `body` only. Tools can send Markdown
+  with `ctx.deps.room.send_markdown(text)`.
 
 ### Approvals
 

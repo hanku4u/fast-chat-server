@@ -14,6 +14,7 @@ federating servers and scripted agents.
   room directory, accept or decline invites, direct chats, leave.
 - **Messages:**
   - Text with `@mention` autocomplete (`m.mentions`), `/me`, replies, threads, edits (↑ edits your last message), deletion, reactions.
+  - Formatted messages (`formatted_body`, such as agents' Markdown answers: headings, lists, tables, code, links), sanitized with DOMPurify.
   - Image and file uploads (button, paste or drop).
   - Failed sends can be retried or discarded.
 - **Live state:** typing notices, read receipts, unread counts, back-pagination
@@ -83,6 +84,7 @@ Without `VITE_HOMESERVER_URL`, the client asks its own origin for `config.json`
 |---|---|
 | `src/lib/session.ts` | Login, token refresh, the `MatrixClient`, and a `tick` that turns SDK events into Vue reactivity |
 | `src/lib/timeline.ts` | Turns room events into view models. Reactions, edits, threads, replies and approval outcomes are aggregated here, because the server doesn't aggregate relations. |
+| `src/lib/html.ts` | Sanitizing the HTML of formatted messages (DOMPurify): which tags, attributes and links are kept |
 | `src/lib/media.ts` | Uploads, and authenticated downloads shown through `blob:` URLs |
 | `src/lib/fcs.ts` | The `/_fcs/v1` and `/_fcs/admin/v1` APIs |
 | `src/lib/store.ts` | App state: the open room, panels, dialogs, agents, toasts; shared room actions (leave, delete, mark as read) |
@@ -110,7 +112,7 @@ federating with each other. It runs them with `uv run`, so it needs `uv` and
 the Python extras (`uv sync --all-extras`). It then drives the client
 in Chromium:
 
-- `tests/single-server.mjs`: rooms, invites, typing, reactions, replies, edits, threads, an image, deletion, a helpdesk DM with tool approval, an agent in a group room, and the admin console.
+- `tests/single-server.mjs`: rooms, invites, typing, reactions, replies, edits, threads, an image, deletion, a helpdesk DM with tool approval and a Markdown table, sanitizing of formatted messages (scripts, handlers, images, `javascript:` links), an agent in a group room, and the admin console.
 - `tests/federation.mjs`: an invite across servers, history from before the join, messages and reactions both ways, an agent on one server answering a user on the other, and the federation admin page.
 - `tests/ai-provider.mjs`: the Writer agent on eng runs on each person's own AI provider. Bob can't message it until he sets up a provider (a fake OpenAI-compatible server the harness runs), then it answers on his model and key; Alice, without one, gets the notice in a group room; the admin sees Bob's provider (without the key) and removes it.
 - `tests/connections.mjs`: the Tracker agent on eng works with a fake Jira the harness runs. Bob can't message it until he connects Jira (a wrong token is refused first); then it reads his issues with his token, and comments as him once he approves. In a group room Alice, who hasn't connected, gets the hint and the notice's button, and can't approve what Tracker does as Bob; the admin sees Bob's connection (without the token) and removes it.

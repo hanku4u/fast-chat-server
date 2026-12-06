@@ -218,8 +218,9 @@ Later, if asked for: Atlassian Cloud specifics, OAuth "Connect" buttons.
 
 ### Agent artifacts (a document panel next to the chat)
 
-**Today:** agents can only send text messages, shown as plain text; markdown
-is not rendered and agents can't send files.
+**Today:** agents' answers are formatted: their Markdown is sent as HTML
+(`formatted_body`) and the web client shows it sanitized, with tables and code
+(step 1 below). Agents can't send files yet.
 
 **Done looks like:** agents create documents (markdown, plain text, CSV) that
 open in a panel beside the chat, rendered (markdown, tables, code) and
@@ -233,8 +234,8 @@ the agent works from the latest version when asked about it.
 
 Plan, one PR each against main:
 
-1. Markdown in chat messages (agents send formatted text; the client renders
-   sanitized markdown and tables).
+1. ~~Markdown in chat messages (agents send formatted text; the client renders
+   sanitized markdown and tables).~~ Done.
 2. Agents send files (`room.send_file(...)`).
 3. Artifacts on the server: the event format, versions,
    `room.send_artifact(...)`, the latest version in the agent's context.
