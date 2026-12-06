@@ -12,6 +12,10 @@ export const currentRoomId = ref<string | null>(localStorage.getItem("fcs.room")
 export const panel = ref<Panel>("none");
 export const threadRootId = ref<string | null>(null);
 export const agents = shallowRef<AgentInfo[]>([]);
+/** Whether I have an AI provider that agents on people's providers can use. */
+export const providerConfigured = ref(false);
+/** The profile dialog section to show when it opens. */
+export const profileSection = ref<"ai" | null>(null);
 export const adminInfo = shallowRef<AdminServer | null>(null);
 export const dialog = ref<null | "create" | "createSpace" | "explore" | "dm" | "profile" | "invite" | "settings">(null);
 /** The room the invite and settings dialogs act on (not always the open one). */
@@ -46,6 +50,23 @@ export function isAgent(userId: string): boolean {
   return agents.value.some((a) => a.user_id === userId);
 }
 
+/** Agents that run on the AI provider of whoever asks them. */
+export function ownProviderAgent(userId: string): AgentInfo | undefined {
+  return agents.value.find((a) => a.user_id === userId && a.credentials === "user");
+}
+
+/** Open my profile at the AI provider section. */
+export function openAiSettings(): void {
+  profileSection.value = "ai";
+  dialog.value = "profile";
+}
+
+export async function loadAgents(): Promise<void> {
+  const catalogue = await listAgents();
+  agents.value = catalogue.agents;
+  providerConfigured.value = catalogue.provider_configured;
+}
+
 /** The signed-in user's own profile (the SDK only knows it from shared rooms). */
 export const myProfile = ref<{ displayname?: string; avatar_url?: string }>({});
 
@@ -55,8 +76,7 @@ export async function loadMyProfile(): Promise<void> {
 }
 
 export async function loadExtras(): Promise<void> {
-  const [agentList, info] = await Promise.allSettled([listAgents(), admin.server(), loadMyProfile()]);
-  if (agentList.status === "fulfilled") agents.value = agentList.value;
+  const [, info] = await Promise.allSettled([loadAgents(), admin.server(), loadMyProfile()]);
   if (info.status === "fulfilled") adminInfo.value = info.value;
 }
 

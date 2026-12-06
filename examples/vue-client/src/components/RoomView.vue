@@ -5,7 +5,17 @@ import MessageComposer from "./MessageComposer.vue";
 import MessageView from "./MessageView.vue";
 import { COMPOSER, createComposerTarget } from "./composer";
 import { errorText, me, serverOf, track } from "../lib/session";
-import { canInvite, isAgent, isDirect, notify, openRoomDialog, panel } from "../lib/store";
+import {
+  canInvite,
+  isAgent,
+  isDirect,
+  notify,
+  openAiSettings,
+  openRoomDialog,
+  ownProviderAgent,
+  panel,
+  providerConfigured,
+} from "../lib/store";
 import { buildTimeline, type TimelineItem } from "../lib/timeline";
 
 const props = defineProps<{ room: Room }>();
@@ -70,6 +80,34 @@ const direct = computed(() => {
   track();
   return isDirect(props.room);
 });
+// Agents here that run on my own AI provider, while I haven't set one up.
+const needProvider = computed(() => {
+  track();
+  if (providerConfigured.value) return [];
+  return props.room
+    .getMembers()
+    .filter((m) => ["join", "invite"].includes(m.membership ?? ""))
+    .map((m) => ownProviderAgent(m.userId))
+    .filter((a) => a !== undefined);
+});
+const needProviderNames = computed(() => needProvider.value.map((a) => a.display_name).join(", "));
+/** A direct chat with such an agent: nothing to say until a provider is set up. */
+const providerGate = computed(() => {
+  track();
+  if (!direct.value || !needProvider.value.length) return false;
+  return props.room
+    .getMembers()
+    .filter((m) => m.userId !== c.getUserId() && ["join", "invite"].includes(m.membership ?? ""))
+    .every((m) => ownProviderAgent(m.userId));
+});
+const hintKey = computed(() => `fcs.aiHintDismissed.${props.room.roomId}`);
+const hintDismissed = ref(false);
+watch(hintKey, (key) => (hintDismissed.value = localStorage.getItem(key) === "1"), { immediate: true });
+function dismissHint(): void {
+  localStorage.setItem(hintKey.value, "1");
+  hintDismissed.value = true;
+}
+
 const mayInvite = computed(() => {
   track();
   return canInvite(props.room);
@@ -237,7 +275,24 @@ onUnmounted(() => document.removeEventListener("visibilitychange", markRead));
     </div>
 
     <div class="typing small muted">{{ typingText }}</div>
-    <MessageComposer :room="room" />
+    <div v-if="providerGate" class="provider-gate" role="status">
+      <p>
+        <b>{{ needProviderNames }}</b> runs on your own AI provider, so it answers with your account and model.
+        Set one up to chat with it.
+      </p>
+      <button class="primary" @click="openAiSettings">Set up AI provider</button>
+    </div>
+    <template v-else>
+      <div v-if="needProvider.length && !hintDismissed" class="provider-hint small" role="status">
+        <span>
+          <b>{{ needProviderNames }}</b> {{ needProvider.length === 1 ? "runs" : "run" }} on your own AI provider and won't
+          answer you until you set one up.
+        </span>
+        <button class="link" @click="openAiSettings">Set up AI provider</button>
+        <button class="icon dismiss" title="Dismiss" aria-label="Dismiss" @click="dismissHint">✕</button>
+      </div>
+      <MessageComposer :room="room" />
+    </template>
   </section>
 </template>
 
@@ -260,4 +315,15 @@ h2 { margin: 0; font-size: 1rem; overflow: hidden; text-overflow: ellipsis; flex
 .date span { padding: 0 0.6rem; }
 .state { padding: 0.15rem 1rem 0.15rem 4.5rem; }
 .typing { height: 1.4rem; padding: 0.1rem 1rem 0; font-weight: 500; }
+.provider-gate {
+  margin: 0 1rem 1.25rem; padding: 0.9rem 1rem; border-radius: 8px; background: var(--agent-soft);
+  display: flex; align-items: center; gap: 1rem; flex-wrap: wrap;
+}
+.provider-gate p { margin: 0; flex: 1; min-width: 14rem; }
+.provider-hint {
+  margin: 0 1rem 0.4rem; padding: 0.35rem 0.6rem; border-radius: 6px; background: var(--agent-soft);
+  display: flex; align-items: center; gap: 0.6rem;
+}
+.provider-hint span { flex: 1; }
+.provider-hint .dismiss { padding: 0 0.3rem; font-size: 0.8rem; }
 </style>

@@ -5,7 +5,7 @@ import ApprovalCard from "./ApprovalCard.vue";
 import UserAvatar from "./UserAvatar.vue";
 import { formatSize, mediaUrl } from "../lib/media";
 import { errorText, me, track } from "../lib/session";
-import { isAgent, notify, openThread, powerLevel } from "../lib/store";
+import { isAgent, notify, openAiSettings, openThread, powerLevel, providerConfigured } from "../lib/store";
 import { type MessageItem, nameOf } from "../lib/timeline";
 import { COMPOSER, type ComposerTarget } from "./composer";
 
@@ -169,6 +169,9 @@ function readerName(userId: string): string {
       </p>
 
       <ApprovalCard v-if="item.approval" :room="room" :item="item" />
+      <div v-if="item.agent?.status === 'needs_provider' && item.agent.user === c.getUserId() && !providerConfigured" class="provider-cta">
+        <button class="primary" @click="openAiSettings">Set up AI provider</button>
+      </div>
 
       <div v-if="item.failed" class="failed small">
         Not sent. <button class="link" @click="retry">Retry</button>
@@ -247,6 +250,7 @@ function readerName(userId: string): string {
 .thread-summary { margin-top: 0.3rem; font-size: 0.85rem; background: var(--panel-alt); color: var(--accent-text); }
 .readers { display: flex; justify-content: flex-end; gap: 2px; align-items: center; margin-top: 0.1rem; }
 .failed { color: var(--danger); }
+.provider-cta { margin-top: 0.4rem; }
 .toolbar { position: absolute; right: 1rem; top: -1rem; display: none; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 0.1rem; box-shadow: var(--shadow); z-index: 2; }
 .message:hover .toolbar, .toolbar:focus-within { display: flex; }
 .picker-wrap { position: relative; }
