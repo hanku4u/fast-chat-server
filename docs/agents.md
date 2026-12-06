@@ -80,6 +80,7 @@ the runtime already existed before startup.
 | `credentials` | `None` | `"server"`: run on `model` (the operator's key). `"user"`: run on the provider and model of the person asking ([People's own providers](#peoples-own-providers)); `model` is then not used. `None`: the `agents.credentials` setting |
 | `connections` | `()` | Ids of company services (`agents.connections`) the agent needs; people who haven't connected them are asked to first ([Connections](#connections-to-company-services)) |
 | `approval_by` | `None` | Who may approve tool calls: `"power_level"` (anyone with `approval_power_level`) or `"requester"` (only the person who asked). `None`: `"requester"` for agents with `connections`, else `"power_level"` |
+| `artifacts` | `False` | Let the model write documents people can open, download and edit: it gets `create_document`, `update_document` and `read_document`, and the room's documents in its instructions ([Documents](#documents-artifacts)) |
 | `agent` | `None` | Adopt an existing `pydantic_ai.Agent` instead of creating one |
 | `**agent_kwargs` | | Forwarded to `pydantic_ai.Agent(...)` when `agent` is not given |
 
@@ -411,6 +412,7 @@ Tools receive `ctx: RunContext[AgentContext[YourDeps]]`. `ctx.deps` is an
 | `reply_relation` | The `m.relates_to` the answer will use (its thread, or a reply), or `None` |
 | `server_name` | Property: the local server name |
 | `send_file(data, filename, mimetype=None, caption=None)` | Async: sends a file where the answer goes (see [Sending files](#sending-files)) |
+| `send_artifact(content, *, title=None, kind=None, artifact_id=None)` | Async: shares a document, or a new version of one, where the answer goes; returns an `Artifact` (see [Documents](#documents-artifacts)) |
 | `connection(service_id)` | Async: the requester's `ServiceConnection` to a company service ([Connections](#connections-to-company-services)) |
 
 On a resumed run (after an approval), the runtime also sets an undeclared
@@ -427,6 +429,10 @@ and power levels for the agent's user.
 | `send_markdown(body, **extra)` | `m.text` with `body` and, when it has formatting, its HTML rendering as `formatted_body` |
 | `send_notice(body, **extra)` | `m.room.message` with `msgtype: m.notice` |
 | `send_file(data, filename, *, mimetype=None, caption=None, relates_to=None, **extra)` | Uploads `data` as the agent and sends it as `m.file` (`m.image`, `m.video`, `m.audio` by type); see [Sending files](#sending-files) |
+| `send_artifact(content, *, title=None, kind=None, artifact_id=None, relates_to=None, **extra)` | Shares a document (an artifact) or, with `artifact_id`, its next version; returns the `Artifact` sent |
+| `artifacts()` | The latest version of each artifact in the room (`Artifact` objects), most recently changed first |
+| `artifact(artifact_id)` | The latest version of one artifact, or `None` |
+| `read_artifact(artifact_or_id)` | The text of an artifact: the version given, or the latest for an id |
 | `react(event_id, key)` | `m.reaction` annotation |
 | `state(type, state_key="")` | Content of a current state event, or `None` |
 | `members()` | Sorted user IDs with `membership: join` |
@@ -467,6 +473,77 @@ async def export_tickets(ctx: RunContext[AgentContext[None]]) -> str:
   `media.max_bytes_per_user`, and raises `MatrixError` (413) past them, which
   ends the run with an error. Catch it to tell the model instead.
 
+### Documents (artifacts)
+
+Agents can write documents (Markdown, plain text or CSV) that people open,
+download and edit, and that the agent works on again later. Each is an
+**artifact**: a file message with an `fcs.artifact` field, sent again with the
+next version number each time it changes.
+
+```python
+writer = MatrixAgent(localpart="writer", model=..., artifacts=True)
+```
+
+With `artifacts=True`, each run gets three tools (listed in the catalogue like
+the agent's own) and more instructions:
+
+| Tool | Does |
+|---|---|
+| `create_document(title, content, kind="markdown")` | Shares a new document where the answer goes; `kind` is `markdown`, `text` or `csv` |
+| `update_document(document_id, content, title=None)` | Shares the next version (the whole new text) |
+| `read_document(document_id)` | The text of the latest version |
+
+The instructions tell the model to put documents, reports and tables in
+documents rather than in its message, and list the room's documents (latest
+versions, with who changed them last). The text of each is included up to
+30,000 characters in all, documents the conversation shared first, then the most
+recently changed; the others are listed for `read_document`. So when someone
+saves a new version, the next answer works from it. In the message history, a
+shared document appears as `[shared document "Release notes" (markdown, id
+1f2e3d4c5b6a, version 2)]`. Errors (an unknown id, an upload past the limits)
+go back to the model as the tool's result.
+
+Tools can do the same without `artifacts=True`:
+
+```python
+@agent.tool
+async def write_report(ctx: RunContext[AgentContext[None]]) -> str:
+    """Write the weekly report."""
+    report = await ctx.deps.send_artifact(await build_report(), title="Weekly report")
+    return f"Shared {report.describe()}."   # 'document "Weekly report" (markdown, id ..., version 1)'
+```
+
+`ctx.deps.send_artifact(content, title=..., kind="markdown")` creates one;
+`ctx.deps.send_artifact(content, artifact_id=...)` sends the next version
+(keeping the title and kind unless given). It raises `LookupError` for an id the
+room doesn't have, `ValueError` for a missing title or unknown kind, and
+`MatrixError` (413) past the upload limits. `ctx.deps.room.artifacts()`,
+`artifact(id)` and `read_artifact(...)` read them.
+
+**The event format.** One version is an ordinary file message, so clients that
+don't know artifacts show a download, and it federates like any file:
+
+```json
+{
+  "msgtype": "m.file",
+  "body": "Release notes (version 2)",
+  "filename": "release-notes.md",
+  "url": "mxc://eng.corp.example/AbC...",
+  "info": {"mimetype": "text/markdown; charset=utf-8", "size": 1234},
+  "fcs.artifact": {"id": "1f2e3d4c5b6a", "kind": "markdown", "title": "Release notes", "version": 2}
+}
+```
+
+- `id`: 1 to 64 of `A-Z a-z 0-9 _ -`, the same for every version.
+- `kind`: `markdown`, `text` or `csv`; `title`: the document's title;
+  `version`: 1, 2, ... `body` is the title, with "(version N)" from version 2.
+- Anyone in the room may send a new version (a person editing it in a client
+  sends the same content with the next `version`). The latest version is the
+  newest such message for the `id` in the room; redacted ones don't count.
+  Messages with a malformed `fcs.artifact` are ordinary files.
+- Versions the agent sends go where its answer goes and carry `fcs.agent`
+  (`status: "file"`).
+
 ## History (`history.py` and `AgentRuntime._history`)
 
 Before a run, the runtime loads `m.room.message` events up to and including the
@@ -487,6 +564,7 @@ busy rooms with many threads, the 4x over-fetch can leave fewer than
   alternate. Leading responses are dropped, since a conversation must start with
   a request.
 - Only events of type `m.room.message` with a non-empty string `body` are used.
+  Artifacts become `[shared document "<title>" (<kind>, id <id>, version <n>)]`.
 
 For a command trigger, the last message is rebuilt with the prefix removed. When
 the triggering event is not a message (an `on.event` trigger for another event
@@ -497,7 +575,8 @@ model always sees the event that started the run.
 
 Each run also gets per-run instructions: the agent's display name and user ID,
 the room name (from `m.room.name`, if set), who it is answering, and "Reply with
-the message text only."
+the message text only.", plus, for `artifacts=True` agents, the room's documents
+([Documents](#documents-artifacts)).
 
 ## The runtime (`runtime.py`)
 
@@ -814,6 +893,10 @@ put their approval back (see Approvals).
   token per person and service. Approvals are all-or-nothing per run, so a run
   that asks for several tool calls is approved or denied as a whole by the
   requester.
+- **Documents** (artifacts): anyone in the room may send a new version, and
+  nothing stops two people saving one at the same time (the later save is the
+  latest version). Only the newest 5,000 artifact messages of a room are
+  searched for latest versions.
 - Not built yet (PLAN section 7): streaming replies with `m.replace` edits (the
   `streaming` status), `on.history(...)` options, built-in toolsets, an admin
   view of runs, per-agent budgets beyond `usage_limits`, and handling of
@@ -835,6 +918,8 @@ put their approval back (see Approvals).
 | `test_requester_can_deny` | Deny by reply from the requester |
 | `test_failures_are_reported_and_recorded` | Error notice and `AgentRun` error record |
 | `test_allowed_rooms_and_agent_profile` | `allowed_rooms`, profile provisioning |
+| `test_tools_send_files_next_to_the_answer` | `send_file`: thread, content types, image sizes, downloads, upload limits |
+| `test_agents_write_documents_and_work_from_the_latest_version` | `artifacts=True`: the document tools, a person's new version in the instructions, history lines, tool errors, redacted versions |
 
 `tests/integration/test_agents_fixes.py` covers the runtime fixes:
 

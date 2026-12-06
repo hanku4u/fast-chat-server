@@ -7,6 +7,8 @@ from typing import Any
 
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
 
+from fast_chat_server.agents.artifacts import parse_artifact
+
 
 def message_text(event: Mapping[str, Any]) -> str | None:
     if event.get("type") != "m.room.message":
@@ -34,6 +36,9 @@ def to_model_messages(
         text = message_text(event)
         if text is None:
             continue
+        artifact = parse_artifact(dict(event))
+        if artifact is not None:  # its text is in the instructions, or read_document
+            text = f"[shared {artifact.describe()}]"
         sender = str(event.get("sender"))
         if sender == agent_user_id:
             part: Any = TextPart(content=text)

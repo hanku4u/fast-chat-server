@@ -221,8 +221,10 @@ Later, if asked for: Atlassian Cloud specifics, OAuth "Connect" buttons.
 **Today:** agents' answers are formatted: their Markdown is sent as HTML
 (`formatted_body`) and the web client shows it sanitized, with tables and code
 (step 1 below), and tools send files people download from the chat with
-`ctx.deps.send_file(...)` (step 2). Agent documents (artifacts) aren't there
-yet.
+`ctx.deps.send_file(...)` (step 2). Agents write documents (artifacts) with
+versions, and work from the latest one, a person's edit included
+(`MatrixAgent(artifacts=True)`, `ctx.deps.send_artifact(...)`; step 3). The web
+client shows them as files for now.
 
 **Done looks like:** agents create documents (markdown, plain text, CSV) that
 open in a panel beside the chat, rendered (markdown, tables, code) and
@@ -239,8 +241,8 @@ Plan, one PR each against main:
 1. ~~Markdown in chat messages (agents send formatted text; the client renders
    sanitized markdown and tables).~~ Done.
 2. ~~Agents send files (`room.send_file(...)`).~~ Done.
-3. Artifacts on the server: the event format, versions,
-   `room.send_artifact(...)`, the latest version in the agent's context.
+3. ~~Artifacts on the server: the event format, versions,
+   `room.send_artifact(...)`, the latest version in the agent's context.~~ Done.
 4. The artifact panel: split view, rendering, CSV tables, download.
 5. Editing: edit, save as a new version, a warning when it changed meanwhile.
 
