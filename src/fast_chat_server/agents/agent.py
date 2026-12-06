@@ -45,6 +45,9 @@ class MatrixAgent(Generic[AppDepsT]):
         approval_power_level: power level needed to approve tool calls.
         max_runs_per_minute: per room; extra triggers are ignored.
         usage_limits: Pydantic AI usage limits for each run (tokens, requests).
+        markdown: send answers with their Markdown rendered as HTML
+            (``formatted_body``), so clients show headings, lists, tables and code.
+            ``body`` keeps the Markdown text either way.
         credentials: whose model and key runs it: ``"server"`` (``model``, on the
             operator's key) or ``"user"`` (the provider and model the person asking
             set up in their settings; ``model`` is then not used). ``None``: the
@@ -79,6 +82,7 @@ class MatrixAgent(Generic[AppDepsT]):
         auto_join: bool = True,
         max_runs_per_minute: int = 20,
         usage_limits: UsageLimits | None = None,
+        markdown: bool = True,
         credentials: Credentials | None = None,
         connections: Sequence[str] = (),
         approval_by: Approvers | None = None,
@@ -100,6 +104,7 @@ class MatrixAgent(Generic[AppDepsT]):
         self.auto_join = auto_join
         self.max_runs_per_minute = max_runs_per_minute
         self.usage_limits = usage_limits
+        self.markdown = markdown
         if credentials not in (None, "server", "user"):
             raise ValueError('credentials must be "server", "user" or None')
         self.credentials: Credentials | None = credentials

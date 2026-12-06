@@ -116,11 +116,11 @@ TICKETS: dict[int, dict[str, str]] = {}
 _ticket_ids = itertools.count(101)
 
 HELPDESK_HELP = (
-    "I'm a scripted demo agent. Try:\n"
-    '• "what time is it?" (a tool call)\n'
-    '• "who is in this room?" (a tool that reads the room)\n'
-    '• "open a ticket: printer on floor 3 is jammed" (needs approval: react ✅ or ❌)\n'
-    '• "list tickets"'
+    "I'm a **scripted demo agent**. Try:\n\n"
+    '- "what time is it?" (a tool call)\n'
+    '- "who is in this room?" (a tool that reads the room)\n'
+    '- "open a ticket: printer on floor 3 is jammed" (needs approval: react ✅ or ❌)\n'
+    '- "list tickets" (an answer with a table)'
 )
 
 
@@ -181,9 +181,9 @@ def list_tickets() -> str:
     """List open support tickets."""
     if not TICKETS:
         return "There are no open tickets."
-    return "Open tickets:\n" + "\n".join(
-        f"#{i} {t['title']} (from {t['requester']})" for i, t in TICKETS.items()
-    )
+    # Markdown: agents' answers are rendered (here, as a table).
+    rows = "\n".join(f"| #{i} | {t['title']} | `{t['requester']}` |" for i, t in TICKETS.items())
+    return f"**{len(TICKETS)} open:**\n\n| Ticket | Title | From |\n|---|---|---|\n{rows}"
 
 
 # --- the echo agent (threads in group rooms) ---------------------------------------------

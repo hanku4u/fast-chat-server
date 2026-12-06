@@ -43,6 +43,12 @@ class RoomHandle:
     async def send_text(self, body: str, **extra: Any) -> str:
         return await self.send_event("m.room.message", {"msgtype": "m.text", "body": body, **extra})
 
+    async def send_markdown(self, body: str, **extra: Any) -> str:
+        """Send Markdown text, with its HTML rendering as ``formatted_body``."""
+        from fast_chat_server.agents.formatting import markdown_content  # agents extra
+
+        return await self.send_text(body, **markdown_content(body), **extra)
+
     async def send_notice(self, body: str, **extra: Any) -> str:
         return await self.send_event(
             "m.room.message", {"msgtype": "m.notice", "body": body, **extra}

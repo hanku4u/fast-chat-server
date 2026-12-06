@@ -33,6 +33,7 @@ from sqlalchemy import delete, select, update
 
 from fast_chat_server.agents.agent import MatrixAgent
 from fast_chat_server.agents.context import AgentContext, RoomHandle
+from fast_chat_server.agents.formatting import markdown_content
 from fast_chat_server.agents.history import message_text, thread_root, to_model_messages
 from fast_chat_server.agents.triggers import Trigger, TriggerInput
 from fast_chat_server.core.auth_rules import get_user_power_level
@@ -977,6 +978,7 @@ class AgentRuntime:
             relation,
             {"run_id": run_id, "status": "done"},
             model=job.model_name,
+            extra=markdown_content(text) if agent.markdown else None,
         )
         await self._finish_run(run_id, "done", result.usage, started=started)
 

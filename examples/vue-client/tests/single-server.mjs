@@ -98,6 +98,56 @@ export async function singleServer(s, { eng }) {
   await alice.getByText(/Opened ticket #\d+/).waitFor({ timeout: 20000 });
   await alice.locator(".approval .badge", { hasText: "approved" }).waitFor();
 
+  // Agents answer in Markdown: shown formatted (here, a table).
+  await composer.fill("list tickets");
+  await composer.press("Enter");
+  const table = alice.locator(".md table").last();
+  await table.locator("td", { hasText: "printer on floor 3 is jammed" }).waitFor({ timeout: 20000 });
+  await table.locator("th", { hasText: "Ticket" }).waitFor();
+  await s.screenshot(alice, "04b-markdown");
+
+  // Formatted text from the network is sanitized: no scripts, handlers, images,
+  // styles or javascript: links, and reply fallbacks are dropped.
+  await alice.evaluate(async () => {
+    const [key, value] = Object.entries(localStorage).find(([k]) => k.startsWith("fcs.session:"));
+    const base = key.slice("fcs.session:".length);
+    const headers = { Authorization: `Bearer ${JSON.parse(value).accessToken}`, "Content-Type": "application/json" };
+    const created = await fetch(`${base}/_matrix/client/v3/createRoom`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "Formatting" }),
+    });
+    const { room_id } = await created.json();
+    await fetch(`${base}/_matrix/client/v3/rooms/${encodeURIComponent(room_id)}/send/m.room.message/fmt1`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({
+        msgtype: "m.text",
+        body: "Release notes",
+        format: "org.matrix.custom.html",
+        formatted_body:
+          '<mx-reply><blockquote>quoted fallback</blockquote></mx-reply><h2 style="color:red" onclick="window.__xss=1">Release notes</h2>' +
+          '<img src="x" onerror="window.__xss=2"><script>window.__xss=3</script>' +
+          '<p><a href="javascript:window.__xss=4">bad link</a> <a href="https://example.com">good link</a></p>' +
+          '<pre><code class="language-python evil">print("hi")</code></pre>',
+      }),
+    });
+  });
+  await alice.locator("aside a", { hasText: "Formatting" }).click();
+  const rich = alice.locator(".md", { hasText: "Release notes" });
+  await rich.locator("h2", { hasText: "Release notes" }).waitFor({ timeout: 15000 });
+  const unsafe = await rich.evaluate((el) => ({
+    xss: window.__xss,
+    tags: el.querySelectorAll("img, script, mx-reply, [style], [onclick], [onerror]").length,
+    js: el.querySelectorAll('a[href^="javascript"]').length,
+    fallback: el.textContent.includes("quoted fallback"),
+    good: el.querySelector('a[href="https://example.com"]')?.getAttribute("rel"),
+    code: el.querySelector("pre code")?.className,
+  }));
+  if (unsafe.xss !== undefined || unsafe.tags || unsafe.js || unsafe.fallback || unsafe.good !== "noopener noreferrer" || unsafe.code !== "language-python") {
+    throw new Error(`formatted_body wasn't sanitized: ${JSON.stringify(unsafe)}`);
+  }
+
   // Adding an agent to a group room and @mentioning it: it answers in a thread.
   await alice.locator("aside a", { hasText: "Platform team" }).click();
   if (!(await alice.locator(".panel h3", { hasText: "Members" }).isVisible())) {

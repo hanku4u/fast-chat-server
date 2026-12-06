@@ -10,6 +10,7 @@
     "test:browser": "node tests/run.mjs"
   },
   "dependencies": {
+    "dompurify": "^3.5.1",
     "matrix-js-sdk": "^45.2.0",
     "vue": "^3.5.0"
   },
