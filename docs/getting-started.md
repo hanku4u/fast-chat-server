@@ -364,9 +364,9 @@ history, rate limits and testing.
 
 ## 6. Agents on everyone's own AI account
 
-> **Needs a release after 0.1.1.** Until it's out, install from GitHub (see the
-> [appendix](#appendix-install-from-github)). `uv pip show fast-chat-server`
-> shows the version you have.
+> **Needs version 0.2.0 or later.** `uv pip show fast-chat-server` shows the
+> version you have; `uv lock --upgrade-package fast-chat-server && uv sync`
+> updates it.
 
 With stage 5, every question anyone asks Helper is paid for by your key (or runs
 on your Ollama). You can instead have agents use **each person's own** AI
@@ -468,8 +468,7 @@ Then an agent runs on the server's model only if it says so with
 
 ## 7. Agents that use your company's tools
 
-> **Needs a release after 0.1.1.** Until it's out, install from GitHub (see the
-> [appendix](#appendix-install-from-github)).
+> **Needs version 0.2.0 or later** (see stage 6 to check and update).
 
 Agents get much more useful when they can look things up where your team
 works: "what merge requests am I reviewing?", "summarize OPS-7", "find the
