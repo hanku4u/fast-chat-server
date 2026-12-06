@@ -68,6 +68,15 @@ def document_tools() -> FunctionToolset[AgentContext[Any]]:
             content: the whole new text (not just the changes).
             title: a new title, to rename it.
         """
+        # People edit one at a time; an agent doesn't save over someone's edit.
+        editors = await ctx.deps.room.artifact_editors(document_id)
+        if editors:
+            who = " and ".join(e.user_id for e in editors)
+            return (
+                f"Not updated: {who} {'is' if len(editors) == 1 else 'are'} editing this "
+                "document right now. Tell them "
+                "what you would change, or update it after they've saved."
+            )
         try:
             artifact = await ctx.deps.send_artifact(content, title=title, artifact_id=document_id)
         except (LookupError, ValueError) as exc:
@@ -122,6 +131,10 @@ async def documents_context(
     parts = [INSTRUCTIONS, "", "Documents in this room (latest versions):"]
     for artifact in artifacts:
         header = _header(artifact, names)
+        editors = await room.artifact_editors(artifact.id)
+        if editors:
+            who = " and ".join(names.get(e.user_id, e.user_id) for e in editors)
+            header += f" (being edited by {who} right now: don't update it)"
         text: str | None = None
         if budget > 0:
             try:

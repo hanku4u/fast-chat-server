@@ -13,7 +13,9 @@ from fast_chat_server.agents.artifacts import (
     KINDS,
     MAX_TITLE,
     Artifact,
+    Editor,
     artifact_content,
+    artifact_editors,
     artifact_filename,
     new_artifact_id,
     parse_artifact,
@@ -21,6 +23,7 @@ from fast_chat_server.agents.artifacts import (
     room_artifacts,
 )
 from fast_chat_server.services.serialize import EventSerializer
+from fast_chat_server.services.util import now_ms
 from fast_chat_server.storage.models import Event
 
 if TYPE_CHECKING:
@@ -200,6 +203,11 @@ class RoomHandle:
     async def artifact(self, artifact_id: str) -> Artifact | None:
         """The latest version of one artifact, or None."""
         return next((a for a in await self.artifacts() if a.id == artifact_id), None)
+
+    async def artifact_editors(self, artifact_id: str) -> list[Editor]:
+        """Who is editing an artifact right now (``fcs.artifact.editing``), the
+        earliest to start first."""
+        return await artifact_editors(self.server, self.room_id, artifact_id, now_ms())
 
     async def read_artifact(self, artifact: Artifact | str) -> str:
         """The text of an artifact: the latest version (given its id) or the one given.

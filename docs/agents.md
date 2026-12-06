@@ -433,6 +433,7 @@ and power levels for the agent's user.
 | `artifacts()` | The latest version of each artifact in the room (`Artifact` objects), most recently changed first |
 | `artifact(artifact_id)` | The latest version of one artifact, or `None` |
 | `read_artifact(artifact_or_id)` | The text of an artifact: the version given, or the latest for an id |
+| `artifact_editors(artifact_id)` | Who is editing an artifact right now (`Editor`: `user_id`, `started_ts`, `expires_ts`), the earliest to start first |
 | `react(event_id, key)` | `m.reaction` annotation |
 | `state(type, state_key="")` | Content of a current state event, or `None` |
 | `members()` | Sorted user IDs with `membership: join` |
@@ -490,7 +491,7 @@ the agent's own) and more instructions:
 | Tool | Does |
 |---|---|
 | `create_document(title, content, kind="markdown")` | Shares a new document where the answer goes; `kind` is `markdown`, `text` or `csv` |
-| `update_document(document_id, content, title=None)` | Shares the next version (the whole new text) |
+| `update_document(document_id, content, title=None)` | Shares the next version (the whole new text); refused while someone is editing the document |
 | `read_document(document_id)` | The text of the latest version |
 
 The instructions tell the model to put documents, reports and tables in
@@ -546,6 +547,27 @@ don't know artifacts show a download, and it federates like any file:
   its history and instructions the next time it's asked.
 - Versions the agent sends go where its answer goes and carry `fcs.agent`
   (`status: "file"`).
+
+**Editing.** People edit one at a time. Someone editing a document says so with
+`fcs.artifact.editing` events (clients don't show them; agents aren't triggered
+by them), renewed every few minutes while they edit:
+
+```json
+{"id": "1f2e3d4c5b6a", "editing": true, "started_ts": 1700000000000, "expires_ts": 1700000600000}
+```
+
+and `"editing": false` when they save or stop. A session is active while the
+newest of that person's events for the `id` says `editing` and hasn't expired
+(an event counts for at most 15 minutes after it was sent, whatever
+`expires_ts` says). Clients let the earliest `started_ts` edit and show the
+others who is editing. It is advisory, not enforced by the server:
+
+- `update_document` refuses while anyone is editing the document, and the
+  model's instructions mark it "being edited by ... right now".
+- `ctx.deps.room.artifact_editors(id)` tells tools who is editing.
+- A client saving an edit sends the next version where the latest one is (its
+  thread, if it's in one). If a version was saved since the person started, the
+  web client warns them first ("saved version N while you were editing").
 
 ## History (`history.py` and `AgentRuntime._history`)
 
@@ -896,10 +918,11 @@ put their approval back (see Approvals).
   token per person and service. Approvals are all-or-nothing per run, so a run
   that asks for several tool calls is approved or denied as a whole by the
   requester.
-- **Documents** (artifacts): anyone in the room may send a new version, and
-  nothing stops two people saving one at the same time (the later save is the
-  latest version). Only the newest 5,000 artifact messages of a room are
-  searched for latest versions.
+- **Documents** (artifacts): editing one person at a time is advisory: the
+  server doesn't stop someone sending a version while another person edits
+  (clients don't let them start, and warn before saving over a newer version).
+  Only the newest 5,000 artifact messages of a room are searched for latest
+  versions, and the newest 500 editing events of the last 15 minutes for editors.
 - Not built yet (PLAN section 7): streaming replies with `m.replace` edits (the
   `streaming` status), `on.history(...)` options, built-in toolsets, an admin
   view of runs, per-agent budgets beyond `usage_limits`, and handling of
@@ -922,6 +945,7 @@ put their approval back (see Approvals).
 | `test_failures_are_reported_and_recorded` | Error notice and `AgentRun` error record |
 | `test_allowed_rooms_and_agent_profile` | `allowed_rooms`, profile provisioning |
 | `test_tools_send_files_next_to_the_answer` | `send_file`: thread, content types, image sizes, downloads, upload limits |
+| `test_agents_leave_documents_alone_while_someone_edits` | Editing sessions: who edits (earliest first, expiry, stopping), `update_document` refused, the instructions' mark |
 | `test_agents_write_documents_and_work_from_the_latest_version` | `artifacts=True`: the document tools, a person's new version in the instructions, history lines, tool errors, redacted versions |
 
 `tests/integration/test_agents_fixes.py` covers the runtime fixes:

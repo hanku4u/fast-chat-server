@@ -38,7 +38,11 @@ export function notify(text: string, error = false): void {
   toastTimer = window.setTimeout(() => (toast.value = null), error ? 6000 : 3000);
 }
 
+/** While someone edits a document: asks whether to leave it (false: stay). */
+export const leaveEditing = shallowRef<(() => boolean) | null>(null);
+
 export function openRoom(roomId: string | null): void {
+  if (roomId !== currentRoomId.value && leaveEditing.value && !leaveEditing.value()) return;
   currentRoomId.value = roomId;
   if (roomId) localStorage.setItem("fcs.room", roomId);
   view.value = "chat";
@@ -46,11 +50,13 @@ export function openRoom(roomId: string | null): void {
 }
 
 export function openArtifact(id: string, version: number | null = null): void {
+  if (artifactView.value?.id !== id && leaveEditing.value && !leaveEditing.value()) return;
   artifactView.value = { id, version };
   panel.value = "artifact";
 }
 
 export function openThread(rootId: string): void {
+  if (panel.value === "artifact" && leaveEditing.value && !leaveEditing.value()) return;
   threadRootId.value = rootId;
   panel.value = "thread";
 }

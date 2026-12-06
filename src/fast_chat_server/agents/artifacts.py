@@ -17,6 +17,17 @@ A new version is another such message with the same ``id`` and the next
 latest version is the newest message for that ``id`` in the room. Clients that
 don't know artifacts show an ordinary file; downloads and federation work as for
 any file.
+
+Someone editing an artifact says so with ``fcs.artifact.editing`` events (not
+shown by clients), renewed while they edit::
+
+    {"id": "a1b2c3d4e5f6", "editing": true, "started_ts": 1700000000000,
+     "expires_ts": 1700000600000}
+
+and ``"editing": false`` when they save or stop. Their session is active while
+the newest of their events for that ``id`` says ``editing`` and hasn't expired.
+It is advisory: clients let one person edit at a time (the earliest
+``started_ts``), and agents don't change an artifact someone is editing.
 """
 
 from __future__ import annotations
@@ -35,6 +46,10 @@ if TYPE_CHECKING:
     from fast_chat_server.app import MatrixServer
 
 ARTIFACT_FIELD = "fcs.artifact"
+EDITING_TYPE = "fcs.artifact.editing"
+#: The longest an editing event counts for (past its origin_server_ts), whatever
+#: its expires_ts says.
+MAX_EDITING_MS = 15 * 60 * 1000
 #: kind → (file extension, content type)
 KINDS: dict[str, tuple[str, str]] = {
     "markdown": (".md", "text/markdown"),
@@ -160,6 +175,56 @@ async def room_artifacts(server: MatrixServer, room_id: str) -> list[Artifact]:
         if artifact is not None and artifact.id not in latest:
             latest[artifact.id] = artifact
     return list(latest.values())
+
+
+@dataclass(frozen=True)
+class Editor:
+    """Someone editing an artifact right now."""
+
+    user_id: str
+    started_ts: int
+    expires_ts: int
+
+
+async def artifact_editors(
+    server: MatrixServer, room_id: str, artifact_id: str, now_ms: int
+) -> list[Editor]:
+    """Who is editing the artifact, from its ``fcs.artifact.editing`` events: the
+    earliest to start first."""
+    async with server.db.read() as session:
+        rows = (
+            await session.execute(
+                select(Event.event_id, Event.json)
+                .where(
+                    Event.room_id == room_id,
+                    Event.type == EDITING_TYPE,
+                    visible_event(),
+                    Event.redacted_by.is_(None),
+                    Event.origin_server_ts > now_ms - MAX_EDITING_MS,
+                )
+                .order_by(Event.stream_ordering.desc())
+                .limit(500)
+            )
+        ).all()
+    newest: dict[str, dict[str, Any]] = {}
+    for event_id, raw in rows:
+        event = load_event_json(raw, event_id)
+        content = event.get("content")
+        if not isinstance(content, dict) or content.get("id") != artifact_id:
+            continue
+        newest.setdefault(str(event.get("sender")), event)
+    editors = []
+    for user_id, event in newest.items():
+        content = event["content"]
+        sent = int(event.get("origin_server_ts") or 0)
+        expires, started = content.get("expires_ts"), content.get("started_ts")
+        if content.get("editing") is not True or not isinstance(expires, int):
+            continue
+        expires = min(expires, sent + MAX_EDITING_MS)
+        if expires > now_ms:
+            start = started if isinstance(started, int) and started <= sent else sent
+            editors.append(Editor(user_id, start, expires))
+    return sorted(editors, key=lambda e: (e.started_ts, e.user_id))
 
 
 async def read_artifact(server: MatrixServer, artifact: Artifact) -> str:

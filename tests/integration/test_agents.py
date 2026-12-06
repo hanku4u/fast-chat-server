@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import struct
+import time
 from typing import Any
 
 import pytest
@@ -575,3 +576,57 @@ async def test_agents_write_documents_and_work_from_the_latest_version(database_
         await alice.put(f"/v3/rooms/{room}/redact/{updated_id}/r1", {})
         restored = await room_handle.artifact(doc_id)
         assert restored is not None and restored.version == 2
+
+
+async def test_agents_leave_documents_alone_while_someone_edits(database_url: str) -> None:
+    instructions: list[str] = []
+    returns: list[str] = []
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        done = [p for p in messages[-1].parts if isinstance(p, ToolReturnPart)]
+        if done:
+            returns.append(str(done[0].content))
+            return ModelResponse(parts=[TextPart("Done.")])
+        instructions.append(info.instructions or "")
+        doc_id = last_prompt(messages).rsplit(" ", 1)[-1]
+        args = {"document_id": doc_id, "content": "agent's text\n"}
+        return ModelResponse(parts=[ToolCallPart("update_document", args)])
+
+    helper = MatrixAgent(localpart="helper", model=FunctionModel(respond), artifacts=True)
+    async with TestHomeserver(database_url=database_url, agents=[helper]) as hs:
+        alice = await hs.login("alice")
+        bob = await hs.login("bob")
+        room = await alice.create_room(name="Team", invite=[bob.user_id, BOT])
+        await bob.post(f"/v3/rooms/{room}/join")
+        await hs.agents_idle()
+        handle = RoomHandle(hs.server, room, BOT)
+        doc = await handle.send_artifact("first\n", title="Plan")
+
+        now = int(time.time() * 1000)
+        editing = {"id": doc.id, "editing": True, "started_ts": now, "expires_ts": now + 600_000}
+        await bob.send(room, editing, "fcs.artifact.editing")
+        await alice.send(room, {**editing, "started_ts": now + 5}, "fcs.artifact.editing")
+        # Another document, and an expired session, don't count.
+        await alice.send(room, {**editing, "id": "other"}, "fcs.artifact.editing")
+        await hs.agents_idle()
+        editors = await handle.artifact_editors(doc.id)
+        assert [e.user_id for e in editors] == [bob.user_id, alice.user_id]  # first to start first
+
+        await alice.send(room, f"helper, update {doc.id}")
+        await hs.agents_idle()
+        assert returns[-1].startswith(f"Not updated: {bob.user_id} and {alice.user_id} are editing")
+        assert (
+            "(being edited by Bob Brown and Alice Anders right now: don't update it)"
+            in (instructions[-1])
+        )
+        assert await handle.read_artifact(doc.id) == "first\n"
+
+        # They stop (or save): the agent may update it again.
+        for client in (alice, bob):
+            await client.send(room, {**editing, "editing": False}, "fcs.artifact.editing")
+        await bob.send(room, {**editing, "expires_ts": now - 1}, "fcs.artifact.editing")  # expired
+        assert await handle.artifact_editors(doc.id) == []
+        await alice.send(room, f"helper, update {doc.id}")
+        await hs.agents_idle()
+        assert returns[-1] == f'Shared document "Plan" (markdown, id {doc.id}, version 2).'
+        assert await handle.read_artifact(doc.id) == "agent's text\n"
