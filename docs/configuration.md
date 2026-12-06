@@ -125,6 +125,7 @@ Details: [`authentication.md`](authentication.md).
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
+| `backend` | `"local"` | `"local"` | Where files are stored. `local`: under `store_path` |
 | `store_path` | `Path` | `media_store` (relative to the working directory) | Where uploaded files are stored, as `<store_path>/<first 2 chars>/<media_id>` |
 | `max_upload_bytes` | `int` | `52428800` (50 MiB) | Larger uploads get `413 M_TOO_LARGE`; also returned as `m.upload.size` from the media config endpoint |
 | `max_bytes_per_user` | `int \| None` | `None` | Total bytes of local media one user may store; an upload past it gets `413 M_TOO_LARGE`. `None` means no quota |

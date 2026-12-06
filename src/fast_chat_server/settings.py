@@ -103,6 +103,8 @@ class AuthSettings(BaseModel):
 
 
 class MediaSettings(BaseModel):
+    # Where files are stored. "local": under store_path on this machine.
+    backend: Literal["local"] = "local"
     store_path: Path = Path("media_store")
     max_upload_bytes: int = 50 * 1024 * 1024
     # Total bytes one user may have uploaded (None: no limit).

@@ -6,6 +6,8 @@ from typing import Any
 
 import pytest
 
+from fast_chat_server.media_store import LocalStore
+from fast_chat_server.services.media import local_key
 from fast_chat_server.testing.harness import MatrixTestClient, MatrixTestError, TestHomeserver
 from tests.integration.conftest import SALES
 
@@ -164,7 +166,9 @@ async def test_media_admin(hs: TestHomeserver) -> None:
     await admin_post(admin, f"/media/{media_id}/unquarantine")
     assert await download_status(alice, hs.server_name, media_id) == 200
 
-    path = hs.server.media._path(media_id)
+    store = hs.server.media.store
+    assert isinstance(store, LocalStore)
+    path = store.path(local_key(media_id))
     assert path.exists()
     await admin.request("DELETE", f"{ADMIN}/media/{media_id}")
     assert not path.exists()
