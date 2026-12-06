@@ -106,7 +106,8 @@ Counts and configuration summary.
     "registered": 2,
     "credentials": "user",
     "own_providers_available": true,
-    "users_with_provider": 9
+    "users_with_provider": 9,
+    "connections": [{"id": "jira", "name": "Jira", "users": 12}]
   }
 }
 ```
@@ -114,6 +115,8 @@ Counts and configuration summary.
 `agents.credentials` is the `agents.credentials` setting (agents can override
 it), `own_providers_available` whether `agents.credentials_key` is set, and
 `users_with_provider` how many people set up their own LLM provider.
+`connections` lists the configured company services (`agents.connections`) and
+how many people connected each.
 
 `media.remote` counts the copies of other servers' media kept here, and
 `cache_days` is `media.remote_cache_days`.
@@ -170,6 +173,9 @@ A `User` plus:
 - `llm_provider`: the LLM provider they set up for agents, or `null`:
   `{provider, model, base_url, has_api_key, updated_ts, usable}`. Never the key,
   nor its last characters
+- `connections`: their connections to company services, by service id:
+  `[{service, name, username, account_name, status, usable, created_ts,
+  updated_ts}]`. Never the token, nor its last characters
 
 Only local users are found. An unparseable ID gives `400 M_INVALID_PARAM`; a
 remote or unknown user gives `404 M_NOT_FOUND`. The same applies to the other
@@ -182,7 +188,8 @@ Body (optional): `{"leave_rooms": true}` (default `true`; must be a boolean, els
 
 1. Refuses to deactivate the calling admin (`400 M_INVALID_PARAM`).
 2. In one transaction: sets `users.is_deactivated = true`, removes the LLM
-   provider (and API key) they set up, if any, and writes an audit entry
+   provider (and API key) and the connections (and tokens) they set up, and
+   writes an audit entry
    `deactivate_user` with `{"leave_rooms": ...}`.
 3. `AuthService.logout_all`: deletes all access tokens, refresh tokens and
    devices of the user.
@@ -222,6 +229,14 @@ example after the key leaked). Agents that run on people's own providers stop
 answering them until they set one up again. Writes `remove_llm_provider` with
 `{"provider": ...}`. `404 M_NOT_FOUND` if they have none. Response:
 `{"user_id": ..., "removed": true}`.
+
+#### `DELETE /users/{user_id}/connections/{service_id}`
+
+Removes a user's connection to a company service, with its token (for example
+after the token leaked, or when they leave a team). Agents that need it ask them
+to connect again. Writes `remove_connection` with `{"service": ...}`. `404
+M_NOT_FOUND` if they haven't connected it. Response: `{"user_id": ...,
+"service": ..., "removed": true}`.
 
 #### `POST /users/{user_id}/logout`
 

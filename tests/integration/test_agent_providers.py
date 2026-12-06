@@ -515,6 +515,7 @@ async def test_admin_and_deactivation(database_url: str) -> None:
             "credentials": "user",
             "own_providers_available": True,
             "users_with_provider": 2,
+            "connections": [],
         }
         user = await admin.get(f"{ADMIN}/users/{alice.user_id}")
         assert user["llm_provider"]["model"] == "qwen"

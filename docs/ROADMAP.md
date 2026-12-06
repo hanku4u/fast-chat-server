@@ -169,6 +169,74 @@ optional mTLS between department servers for networks that require it.
 
 ## Priority 3: features
 
+### Connections to company services (agents acting as the person who asks)
+
+**Today:** the server side is done (step 1 below, in `services/connections.py`
+and [agents.md](agents.md#connections-to-company-services)): the settings, the
+account API, `ctx.deps.connection()`, the gate and notices, approvals by the
+requester, and the admin API. People can only connect through the API: the web
+client doesn't offer it yet.
+
+**Done looks like:** people connect their own accounts on company services
+(self-hosted GitLab, Jira, Confluence, or any service that takes a token), and
+agent tools act with the asker's access. The package provides the plumbing, not
+the tools: developers write the tools they need.
+
+- **Configuration:** the admin lists the services (`id`, `kind` as a preset for
+  GitLab, Jira or Confluence, `base_url`, optional `ca_bundle`; other services
+  set how the token is sent and where it's checked). People never enter
+  addresses.
+- **People connect in their profile** by pasting a personal access token. The
+  server checks it against the service ("Connected as …"), stores it encrypted
+  with `agents.credentials_key`, and never returns it.
+- **Tools** call `await ctx.deps.connection("jira")` for an HTTP client already
+  pointed at the service with the asker's token, never the token itself.
+  Agents declare what they need (`MatrixAgent(connections=["jira"])`); people
+  without it get a notice with a button to connect, as for AI providers. A token
+  the service refuses (401) is marked for reconnecting, and the person is told.
+- **Approvals:** on agents that use connections, only the person whose token
+  would be used can approve a tool call.
+- **Admins** see who connected what (never tokens) and can remove connections;
+  deactivation removes them.
+
+Plan, one PR each against main:
+
+1. ~~Server side: settings, encrypted storage, the account API, token checks,
+   `ctx.deps.connection()`, the `connections=[...]` gate and notices, refused
+   tokens, approvals by the token's owner, admin view and removal.~~ Done.
+2. Web client: a Connections section in the profile, the gate and Connect
+   buttons, the admin view.
+3. Docs and an example: a tool author's guide with example GitLab, Jira and
+   Confluence tools, a getting-started stage, notes for corporate networks
+   (internal certificates, `NO_PROXY`, token expiry).
+
+Later, if asked for: Atlassian Cloud specifics, OAuth "Connect" buttons.
+
+### Agent artifacts (a document panel next to the chat)
+
+**Today:** agents can only send text messages, shown as plain text; markdown
+is not rendered and agents can't send files.
+
+**Done looks like:** agents create documents (markdown, plain text, CSV) that
+open in a panel beside the chat, rendered (markdown, tables, code) and
+downloadable. One person at a time can edit one and save it as a new version;
+the agent works from the latest version when asked about it.
+
+- An artifact is an agent message with the document as an `m.file` attachment
+  plus an `fcs.artifact` field (`id`, `kind`, `title`, `version`), so downloads
+  and federation work like any file, and other clients show an attachment.
+- Rendering is sanitized (LLM output must never run in the browser).
+
+Plan, one PR each against main:
+
+1. Markdown in chat messages (agents send formatted text; the client renders
+   sanitized markdown and tables).
+2. Agents send files (`room.send_file(...)`).
+3. Artifacts on the server: the event format, versions,
+   `room.send_artifact(...)`, the latest version in the agent's context.
+4. The artifact panel: split view, rendering, CSV tables, download.
+5. Editing: edit, save as a new version, a warning when it changed meanwhile.
+
 ### Push notifications
 
 **Today:** push rules endpoints are stubs (`api/client/misc.py` returns an empty

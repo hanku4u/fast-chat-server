@@ -181,6 +181,12 @@ matrix.agents.register(helpdesk)  # before the app starts (before or after insta
   OpenAI-compatible server you allow, such as Ollama. Their API keys are stored
   encrypted, and people without a provider are asked to set one up. See
   [`docs/agents.md`](docs/agents.md#peoples-own-providers).
+- **Acting as the person who asks.** List company services (self-hosted GitLab,
+  Jira, Confluence, or anything that takes a token) in `agents.connections`;
+  people connect their own accounts with a personal access token, and your tools
+  call `await ctx.deps.connection("jira")` for an HTTP client with the asker's
+  token. Tool calls that act as someone need their own approval. See
+  [`docs/agents.md`](docs/agents.md#connections-to-company-services).
 - Test agents without an LLM using Pydantic AI's `TestModel` or `FunctionModel`
   and `fast_chat_server.testing.harness.TestHomeserver(agents=[...])`, as in
   `tests/integration/test_agents.py`.
@@ -319,9 +325,10 @@ each sign-in); password users when made admins with `fcs user add --admin`,
 | `GET /server` | Version, backends, counts of users, rooms, events, media, failing federation links |
 | `GET /users?search=&deactivated=` | Local users (paged with `limit` and `from`) |
 | `POST /users` | Create a password user |
-| `GET /users/{user_id}` | Devices, GitLab identity, rooms, the AI provider they set up (never its key) |
+| `GET /users/{user_id}` | Devices, GitLab identity, rooms, the AI provider and connections they set up (never keys or tokens) |
 | `POST /users/{user_id}/password`, `/admin` | Set a password; grant or remove admin rights |
 | `DELETE /users/{user_id}/llm` | Remove the AI provider and API key they set up |
+| `DELETE /users/{user_id}/connections/{service_id}` | Remove their connection (and token) to a company service |
 | `POST /users/{user_id}/deactivate` | Revoke all tokens, leave all rooms (`{"leave_rooms": false}` to keep them); signing in again is refused even if GitLab allows it |
 | `POST /users/{user_id}/reactivate` | Allow signing in again |
 | `POST /users/{user_id}/logout` | Revoke every token of the user |

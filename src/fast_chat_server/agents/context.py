@@ -13,6 +13,7 @@ from fast_chat_server.storage.models import Event
 if TYPE_CHECKING:
     from fast_chat_server.agents.agent import MatrixAgent
     from fast_chat_server.app import MatrixServer
+    from fast_chat_server.services.connections import ServiceConnection
 
 AppDepsT = TypeVar("AppDepsT")
 
@@ -103,3 +104,10 @@ class AgentContext(Generic[AppDepsT]):
     @property
     def server_name(self) -> str:
         return self.server.settings.server_name
+
+    async def connection(self, service_id: str) -> ServiceConnection:
+        """An HTTP client for a company service (``agents.connections``) with the
+        token of the person who asked: tools act with their access. If they haven't
+        connected it (or the service refused their token), this raises
+        :class:`ConnectionNeeded`: the run stops and they're asked to connect."""
+        return await self.server.connections.connect(self.sender, service_id)

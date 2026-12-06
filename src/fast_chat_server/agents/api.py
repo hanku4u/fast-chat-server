@@ -1,5 +1,6 @@
-"""``/_fcs/v1``: the agent catalogue, and the caller's own LLM provider for agents
-that run on it. Mounted when agents are used."""
+"""``/_fcs/v1``: the agent catalogue, the caller's own LLM provider for agents that
+run on it, and their connections to company services for agent tools. Mounted when
+agents are used."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ router = APIRouter()
 @router.get("/agents")
 async def list_agents(server: Server, requester: Auth) -> dict[str, Any]:
     runtime = server.agents
+    connected = await server.connections.connected(requester.user_id)
     agents = []
     for user_id, agent in runtime.agents.items():
         own = runtime.uses_user_credentials(agent)
@@ -31,6 +33,16 @@ async def list_agents(server: Server, requester: Auth) -> dict[str, Any]:
                 "commands": [t.prefix for t in agent.triggers if hasattr(t, "prefix")],
                 "tools": agent.tools_summary(),
                 "reply_mode": agent.reply_mode,
+                # Company services it needs the caller to have connected.
+                "connections": [
+                    {
+                        "id": service_id,
+                        "name": server.connections.name_of(service_id),
+                        "connected": service_id in connected,
+                    }
+                    for service_id in agent.connections
+                ],
+                "approval_by": agent.approval_by,
             }
         )
     provider = await server.llm.load(requester.user_id)
@@ -78,3 +90,29 @@ async def list_models(server: Server, requester: Auth, body: Body) -> dict[str, 
             requester.user_id, body.get("provider"), body.get("base_url"), body.get("api_key")
         )
     }
+
+
+@router.get("/account/connections")
+async def get_connections(server: Server, requester: Auth) -> dict[str, Any]:
+    """The company services the caller may connect, each with their connection or
+    ``null`` (never the token)."""
+    return await server.connections.account(requester.user_id)
+
+
+@router.put("/account/connections/{service_id}")
+async def save_connection(
+    server: Server, requester: Auth, service_id: str, body: Body
+) -> dict[str, Any]:
+    """Connect a service: ``token`` (and ``username`` for services that use basic
+    auth). The token is checked against the service first. Leave ``token`` out to
+    check the saved one again."""
+    return {
+        "connection": await server.connections.save(
+            requester.user_id, service_id, body.get("token"), body.get("username")
+        )
+    }
+
+
+@router.delete("/account/connections/{service_id}")
+async def remove_connection(server: Server, requester: Auth, service_id: str) -> dict[str, Any]:
+    return {"removed": await server.connections.remove(requester.user_id, service_id)}

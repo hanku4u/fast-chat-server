@@ -22,8 +22,10 @@ client and federate like any other event.
 | `agents/context.py` | `AgentContext` (`ctx.deps` in tools) and `RoomHandle` |
 | `agents/history.py` | room events to Pydantic AI `ModelMessage`s |
 | `agents/runtime.py` | `AgentRuntime`: provisioning, dispatch, runs, approvals, run records |
-| `agents/api.py` | `GET .../_fcs/v1/agents`, the agent catalogue, and `.../_fcs/v1/account/llm`, the caller's own provider |
-| `services/llm_providers.py` | `LlmProviderService` (`server.llm`): people's providers, key encryption, base URL checks |
+| `agents/api.py` | `GET .../_fcs/v1/agents`, the agent catalogue; `.../_fcs/v1/account/llm`, the caller's own provider; `.../_fcs/v1/account/connections`, their connections to company services |
+| `services/llm_providers.py` | `LlmProviderService` (`server.llm`): people's providers, base URL checks |
+| `services/connections.py` | `ConnectionsService` (`server.connections`): people's connections to company services, `ServiceConnection`, `ConnectionNeeded` |
+| `services/secrets.py` | `SecretBox` (`server.secrets`): encrypts provider keys and connection tokens with `agents.credentials_key` |
 
 ## Enabling agents
 
@@ -69,11 +71,13 @@ the runtime already existed before startup.
 | `reply_mode` | `"auto"` | `"thread"`, `"reply"`, `"message"` or `"auto"` |
 | `allowed_rooms` | `None` | A list of room IDs or a predicate `room_id -> bool`; `None` allows all rooms |
 | `trust_remote_users` | `False` | Accept invites from and respond to users on other servers |
-| `approval_power_level` | `50` | Power level needed to approve tool calls |
+| `approval_power_level` | `50` | Power level needed to approve tool calls (with `approval_by="power_level"`), or to deny them |
 | `auto_join` | `True` | Join rooms when invited |
 | `max_runs_per_minute` | `20` | Per agent and room; triggers beyond it are dropped |
 | `usage_limits` | `None` | Pydantic AI `UsageLimits` applied to every run |
 | `credentials` | `None` | `"server"`: run on `model` (the operator's key). `"user"`: run on the provider and model of the person asking ([People's own providers](#peoples-own-providers)); `model` is then not used. `None`: the `agents.credentials` setting |
+| `connections` | `()` | Ids of company services (`agents.connections`) the agent needs; people who haven't connected them are asked to first ([Connections](#connections-to-company-services)) |
+| `approval_by` | `None` | Who may approve tool calls: `"power_level"` (anyone with `approval_power_level`) or `"requester"` (only the person who asked). `None`: `"requester"` for agents with `connections`, else `"power_level"` |
 | `agent` | `None` | Adopt an existing `pydantic_ai.Agent` instead of creating one |
 | `**agent_kwargs` | | Forwarded to `pydantic_ai.Agent(...)` when `agent` is not given |
 
@@ -212,6 +216,177 @@ allowed or valid; `400 M_UNKNOWN` when the provider can't be reached or
 answers with an error; `403 M_FORBIDDEN` on `PUT` and `/models` without
 `agents.credentials_key`.
 
+## Connections to company services
+
+Agent tools often need other systems: GitLab, Jira, Confluence, an artifact
+store. With connections, each person connects **their own account** on those
+services, and tools act with **the access of the person who asked**. The package
+provides the plumbing, not the tools: you write the tools you need.
+
+### Setting up
+
+The operator lists the services in `agents.connections` (every field is in
+[configuration.md](configuration.md#agents-agentsettings)), and sets
+`agents.credentials_key`, which encrypts the tokens people save:
+
+```bash
+export FCS_AGENTS__CREDENTIALS_KEY=...   # openssl rand -base64 32, once
+export FCS_AGENTS__CONNECTIONS='[
+  {"id": "gitlab", "kind": "gitlab", "base_url": "https://gitlab.corp.example"},
+  {"id": "jira", "kind": "jira", "base_url": "https://jira.corp.example"},
+  {"id": "wiki", "kind": "confluence", "base_url": "https://confluence.corp.example"},
+  {"id": "artifacts", "name": "Artifactory", "base_url": "https://artifactory.corp.example",
+   "auth": "header", "header": "X-JFrog-Art-Api", "check_path": "/api/system/ping"}
+]'
+```
+
+- `kind` is a preset for how the token is sent and checked (below); `custom`
+  services set `auth`, `header` and `check_path` themselves. Presets can be
+  overridden field by field.
+- People never type addresses, so the services may be on private networks.
+- Services with certificates from an internal CA take a `ca_bundle` (a PEM
+  file). Requests honour `HTTPS_PROXY` and `NO_PROXY`: put internal hosts in
+  `NO_PROXY` if the server uses a proxy.
+
+| `kind` | `auth` | `check_path` |
+|---|---|---|
+| `gitlab` | `bearer` | `/api/v4/user` |
+| `jira` | `bearer` | `/rest/api/2/myself` |
+| `confluence` | `bearer` | `/rest/api/user/current` |
+| `custom` | `bearer` unless set | none unless set |
+
+These suit self-hosted installs with personal access tokens (GitLab, Jira 8.14+
+and Confluence 7.9+ Data Center or Server). `auth` is `bearer`
+(`Authorization: Bearer <token>`), `header` (`<header>: <token>`) or `basic`
+(a user name and the token as the password; people then enter both). Cloud
+Atlassian sites take `basic` with the person's email and an API token.
+
+### People connect their accounts
+
+In their settings, people paste a personal access token per service (plus a
+user name for `basic` services). The server sends it to `check_path` first: a
+200 saves it and shows who it belongs to ("Connected as Alice Anders (alice)",
+from `displayName`, `name`, `username` or `email` in the answer); a 401 or 403
+refuses it. Services without a `check_path` take the token unchecked.
+
+### Writing tools
+
+```python
+from pydantic_ai import RunContext
+from fast_chat_server.agents import AgentContext, MatrixAgent
+
+tracker = MatrixAgent(
+    localpart="tracker",
+    display_name="Tracker",
+    model="openai:gpt-5-mini",
+    instructions="You help people with their Jira issues.",
+    connections=["jira"],  # people must connect Jira before it answers them
+)
+
+
+@tracker.tool
+async def my_open_issues(ctx: RunContext[AgentContext[None]]) -> str:
+    """List the Jira issues assigned to me."""
+    jira = await ctx.deps.connection("jira")  # the asker's own token
+    resp = await jira.get(
+        "/rest/api/2/search",
+        params={"jql": "assignee = currentUser() AND resolution = Unresolved"},
+    )
+    resp.raise_for_status()
+    return "\n".join(f"{i['key']}: {i['fields']['summary']}" for i in resp.json()["issues"])
+
+
+@tracker.tool(requires_approval=True)
+async def comment(ctx: RunContext[AgentContext[None]], key: str, text: str) -> str:
+    """Comment on a Jira issue, as me."""
+    jira = await ctx.deps.connection("jira")
+    resp = await jira.post(f"/rest/api/2/issue/{key}/comment", json={"body": text})
+    resp.raise_for_status()
+    return "commented"
+```
+
+`ctx.deps.connection(id)` returns a `ServiceConnection` for the person who
+asked (the original requester, on a run resumed after an approval):
+
+- `get`, `post`, `put`, `patch`, `delete` and `request(method, path, **kwargs)`
+  take a path under the service's `base_url` and httpx keyword arguments
+  (`params`, `json`, `headers`, ...), and return an `httpx.Response`. Absolute
+  URLs are accepted only under `base_url` (for pagination links); anything else
+  raises `ValueError`, so the token never goes elsewhere. Redirects aren't
+  followed.
+- `id`, `name`, `kind`, `base_url`, `account_name` and `username` describe the
+  connection. The token itself is never exposed, nor in `repr()`.
+- A **401** answer marks the connection `refused` and raises `ConnectionNeeded`:
+  the run stops and the person is asked to connect again. Other statuses,
+  including 403 (no permission for that resource), are the tool's to handle.
+- Requests time out after `agents.connection_timeout_seconds` (30).
+
+### People who haven't connected
+
+An agent with `connections=[...]` checks them before it runs. Someone without
+all of them gets an `m.notice` instead of an answer, a reply to their message
+mentioning them, at most once an hour per agent, room and person (like
+[providers](#who-pays)); nothing is recorded in `agent_runs`:
+
+```json
+{"msgtype": "m.notice",
+ "body": "Alice: Tracker works with Jira as you. Connect your account in your settings (Connections) to use it.",
+ "m.mentions": {"user_ids": ["@alice:eng.corp.example"]},
+ "fcs.agent": {"agent": "@tracker:eng.corp.example", "model": null, "status": "needs_connection",
+               "user": "@alice:eng.corp.example", "services": ["jira"], "reason": "missing"}}
+```
+
+A tool may also ask for a connection the agent didn't declare. If the person
+hasn't connected it (or its token was refused), `connection()` raises
+`ConnectionNeeded`; the run ends as `error` (`needs connection <id>
+(<reason>)`) and the same notice is sent, every time. Tools can raise
+`ConnectionNeeded(service_id, name, reason)` themselves too.
+
+`reason` is `missing`, `refused` (the service answered 401: expired or
+revoked), `unreadable` (the credentials key changed) or `remote` (people on
+other servers connect their accounts on their own server, not here).
+
+### Approvals act as the requester
+
+A tool that changes something with Alice's token should only run if Alice
+agrees. So on agents with `connections`, `approval_by` defaults to
+`"requester"`: only the person who asked can approve. Anyone with
+`approval_power_level` may still deny. The approval notice says who can
+approve, and `fcs.agent.approval_request` carries `approval_by` and
+`requester`. Set `approval_by="power_level"` to go back to the usual rule.
+
+### Tokens
+
+- Stored in `user_connections` (migration `0011`), one row per person and
+  service, encrypted with XChaCha20-Poly1305 under `agents.credentials_key`,
+  bound to the user ID and the service (a row copied to another user or
+  service doesn't decrypt).
+- Never returned by any API once saved: the account API shows the last four
+  characters (tokens of 12 characters or more), the admin API not even those.
+  Not in logs, run records, traces or messages.
+- Removed when the person removes them, when an admin does
+  (`DELETE /_fcs/admin/v1/users/{user_id}/connections/{service_id}`, audited),
+  and when the account is deactivated.
+- A connection to a service later removed from `agents.connections` stays
+  stored but isn't usable (`usable: false`); it is used again if the service
+  comes back with the same id.
+
+### Account API
+
+All under `{client_prefix}/_fcs/v1`, with an access token, mounted with the
+agent catalogue.
+
+| Method | Path | Does |
+|---|---|---|
+| GET | `/account/connections` | `{"available", "services": [...]}`: whether connections are configured (and a credentials key set), and each service: `id`, `name`, `kind`, `base_url`, `needs_username`, `checks_token`, `token_url`, and `connection`: the caller's (`service`, `username`, `account_name`, `status`, `usable`, `token_hint`, `created_ts`, `updated_ts`) or `null` |
+| PUT | `/account/connections/{id}` | Body `{"token", "username"?}`: checks the token with the service, then saves it. Leave `token` out to check the saved one again (and change the user name). Response `{"connection": {...}}` |
+| DELETE | `/account/connections/{id}` | `{"removed": bool}` |
+
+Errors: `404 M_NOT_FOUND` for a service that isn't configured; `400
+M_INVALID_PARAM` for a missing or malformed token or user name; `400
+M_FORBIDDEN` when the service refuses the token; `400 M_UNKNOWN` when it can't
+be reached or answers with another error.
+
 ## What tools see (`context.py`)
 
 Tools receive `ctx: RunContext[AgentContext[YourDeps]]`. `ctx.deps` is an
@@ -227,6 +402,7 @@ Tools receive `ctx: RunContext[AgentContext[YourDeps]]`. `ctx.deps` is an
 | `run_id` | The `agent_runs.run_id` of this run |
 | `app` | What `deps_factory` returned, or `None` |
 | `server_name` | Property: the local server name |
+| `connection(service_id)` | Async: the requester's `ServiceConnection` to a company service ([Connections](#connections-to-company-services)) |
 
 On a resumed run (after an approval), the runtime also sets an undeclared
 attribute `approved_by` with the user ID that approved or denied.
@@ -382,8 +558,9 @@ Every message the runtime sends (`_send`) carries:
 "fcs.agent": {"agent": "@helpdesk:eng.corp.example", "model": "...", "run_id": "...", "status": "done"}
 ```
 
-`status` is `done`, `awaiting_approval`, `error` or `needs_provider` (see
-[People's own providers](#peoples-own-providers)). `model` is the model that
+`status` is `done`, `awaiting_approval`, `error`, `needs_provider` (see
+[People's own providers](#peoples-own-providers)) or `needs_connection` (see
+[Connections](#connections-to-company-services)). `model` is the model that
 answered: the requester's own for agents on people's providers. Final answers use
 `msgtype: m.text`; error notices and approval requests use `m.notice`. Messages a
 tool sends through `RoomHandle` do not carry this field unless the tool adds it.
@@ -397,8 +574,10 @@ DeferredToolRequests]`). The runtime then:
 1. Sends an `m.notice` listing the calls, e.g. `• close_ticket(ticket_id=42)`,
    with "React with ✅ to approve or ❌ to deny (needs power level N)". The event
    also carries `fcs.agent.approval_request` with `run_id`, `status`, `tools`
-   (`tool_call_id`, `tool_name`, `args`), `approve_key`, `deny_key` and
-   `min_power_level`, so custom clients can render buttons.
+   (`tool_call_id`, `tool_name`, `args`), `approve_key`, `deny_key`,
+   `min_power_level`, `approval_by` and `requester`, so custom clients can
+   render buttons. With `approval_by: "requester"` the text says only the
+   requester can approve.
 2. Stores an `AgentPendingApproval` row keyed by the notice's event ID, with the
    serialized message history and the pending calls. It survives restarts. If
    the notice could not be sent, nothing is stored and the run ends as `error`
@@ -412,9 +591,11 @@ stripped and lower-cased):
 - approve: `✅`, `✔️`, `👍`, `approve`, `approved`, `yes`
 - deny: `❌`, `✖️`, `👎`, `deny`, `denied`, `no`
 
-Anything else falls through to normal trigger handling. The decider must have a
-power level of at least `approval_power_level` in the room; the original
-requester may always **deny**. Unauthorized decisions are logged and ignored (the
+Anything else falls through to normal trigger handling. With
+`approval_by="power_level"` (the default for agents without connections), the
+decider must have a power level of at least `approval_power_level` in the room,
+and the original requester may always **deny**. With `"requester"`, only the
+requester may approve; others with the power level may still deny. Unauthorized decisions are logged and ignored (the
 event is consumed, so it does not trigger the agent either). The pending row is
 deleted and the delete's row count checked, so only one decision wins, even
 across workers sharing the database.
@@ -444,13 +625,16 @@ returns:
   "avatar_url": null, "model": "...", "credentials": "server",
   "triggers": ["mention", "command !ticket"],
   "commands": ["!ticket"], "tools": [{"name": "...", "description": "...",
-  "requires_approval": false}], "reply_mode": "auto"}],
+  "requires_approval": false}], "reply_mode": "auto",
+  "connections": [{"id": "jira", "name": "Jira", "connected": false}],
+  "approval_by": "requester"}],
  "provider_configured": false}
 ```
 
 `credentials` is `"user"` for agents that run on the caller's own provider
 (their `model` is then `null`), and `provider_configured` whether the caller has
-a provider those agents can use.
+a provider those agents can use. `connections` lists the services the agent
+needs and whether the caller has a usable connection to each.
 
 ## Observability
 
@@ -557,6 +741,10 @@ put their approval back (see Approvals).
   and compatible servers). There are no per-person budgets or limits beyond
   the agent's `usage_limits` and `max_runs_per_minute`, and people on other
   servers can't use agents that run on people's providers.
+- **Connections** take pasted tokens only (no OAuth "Connect" buttons), one
+  token per person and service. Approvals are all-or-nothing per run, so a run
+  that asks for several tool calls is approved or denied as a whole by the
+  requester.
 - Not built yet (PLAN section 7): streaming replies with `m.replace` edits (the
   `streaming` status), `on.history(...)` options, built-in toolsets, an admin
   view of runs, per-agent budgets beyond `usage_limits`, and handling of
@@ -606,6 +794,20 @@ against a fake OpenAI-compatible server (`LlmProviderService.route_to_app`):
 | `test_approved_runs_stay_on_the_askers_provider` | Approvals resume on the requester's provider; a removed provider ends the run |
 | `test_admin_and_deactivation` | Admin counts, details, removal, audit, deactivation |
 | `test_a_changed_credentials_key` | Unreadable keys after a key change; no credentials key |
+
+`tests/integration/test_agent_connections.py` covers connections, against fake
+services (`ConnectionsService.route_to_app`):
+
+| Test | Covers |
+|---|---|
+| `test_connecting_an_account` | The account API, token checks and refusals, "Connected as", bearer, header and basic auth, unchecked services, tokens kept out of responses and stored encrypted |
+| `test_tools_act_as_the_person_who_asked` | The hourly `needs_connection` notice, the catalogue, each person's requests with their own token, 403s left to tools |
+| `test_a_refused_token_asks_to_reconnect` | A 401 marks the connection refused, the run's error, the gate until reconnecting |
+| `test_connections_the_agent_did_not_declare` | `ConnectionNeeded` from a tool, basic auth |
+| `test_only_the_requester_approves_tools_acting_as_them` | `approval_by="requester"`, denials by others, a connection removed before approval |
+| `test_admins_and_deactivation` | Admin counts, details, removal, audit, deactivation |
+| `test_configuration` | Settings validation, unknown services at startup, `ca_bundle`, `approval_by` defaults |
+| `test_service_connection_stays_under_its_base_url` | URLs outside the service refused, `repr`, `ConnectionNeeded` reasons |
 
 These modules are skipped when `pydantic_ai` is not installed.
 `tests/integration/test_observability.py::test_agent_metrics_and_spans` checks
