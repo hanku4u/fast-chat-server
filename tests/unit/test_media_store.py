@@ -10,9 +10,17 @@ import pytest
 from fast_chat_server.media_store import LocalStore, MediaStore, check_key
 
 
-@pytest.fixture(params=["local"])
+@pytest.fixture(params=["local", "s3"])
 async def store(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncIterator[MediaStore]:
-    backend: MediaStore = LocalStore(tmp_path / "media")
+    backend: MediaStore
+    if request.param == "s3":
+        from fast_chat_server.media_store.s3 import S3Store
+        from fast_chat_server.settings import S3Settings
+
+        settings = request.getfixturevalue("s3_settings")
+        backend = S3Store(S3Settings(**settings), staging_dir=tmp_path / "staging")
+    else:
+        backend = LocalStore(tmp_path / "media")
     await backend.start()
     try:
         yield backend

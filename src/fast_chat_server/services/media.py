@@ -18,12 +18,13 @@ from sqlalchemy import func, select
 from fast_chat_server.core.ids import random_string
 from fast_chat_server.errors import ErrCode, MatrixError
 from fast_chat_server.media_store import LocalStore, MediaStore, StoredFile
-from fast_chat_server.services.remote_media import RemoteMediaService
+from fast_chat_server.services.remote_media import RemoteMediaService, remote_key
 from fast_chat_server.services.util import now_ms
 from fast_chat_server.storage.models import Media, RemoteMedia
 
 if TYPE_CHECKING:
     from fast_chat_server.app import MatrixServer
+    from fast_chat_server.settings import MediaSettings
 
 logger = logging.getLogger(__name__)
 
@@ -35,8 +36,12 @@ def local_key(media_id: str) -> str:
     return f"{media_id[:2]}/{media_id}"
 
 
-def create_store(server: MatrixServer) -> MediaStore:
-    settings = server.settings.media
+def create_store(settings: MediaSettings) -> MediaStore:
+    """The store ``media.backend`` names."""
+    if settings.backend == "s3":
+        from fast_chat_server.media_store.s3 import S3Store
+
+        return S3Store(settings.s3)
     return LocalStore(settings.store_path)
 
 
@@ -49,7 +54,7 @@ class MediaService:
     @property
     def store(self) -> MediaStore:
         if self._store is None:
-            self._store = create_store(self.server)
+            self._store = create_store(self.server.settings.media)
         return self._store
 
     async def start(self) -> None:
@@ -59,6 +64,12 @@ class MediaService:
         if self._store is not None:
             await self._store.close()
             self._store = None
+
+    def key_for(self, server_name: str, media_id: str) -> str:
+        """The store key of a file: an upload of ours, or a copy of another server's."""
+        if server_name == self.server.settings.server_name:
+            return local_key(media_id)
+        return remote_key(server_name, media_id)
 
     async def delete_file(self, media_id: str) -> None:
         if _MEDIA_ID.match(media_id):

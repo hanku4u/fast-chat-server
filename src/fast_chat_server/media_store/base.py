@@ -69,6 +69,13 @@ class MediaStore(ABC):
     def list_keys(self) -> AsyncIterator[str]:
         """Every stored key, in no particular order (for maintenance commands)."""
 
+    async def download_url(
+        self, key: str, content_type: str, content_disposition: str
+    ) -> str | None:
+        """A URL clients can be redirected to instead of the server sending the file,
+        or ``None`` to send it (the default)."""
+        return None
+
     async def start(self) -> None:  # noqa: B027 - optional hook
         """Open connections. Called once when the server starts."""
 

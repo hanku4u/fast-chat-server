@@ -7,7 +7,7 @@ from typing import Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, Request
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
 
 from fast_chat_server.api.deps import Auth, Server
 from fast_chat_server.errors import ErrCode, MatrixError
@@ -64,6 +64,14 @@ async def _download(
         "Cross-Origin-Resource-Policy": "cross-origin",
         "Content-Disposition": content_disposition(content_type, filename or row.upload_name),
     }
+    if stored.path is None:
+        key = server.media.key_for(server_name, media_id)
+        url = await server.media.store.download_url(
+            key, content_type, headers["Content-Disposition"]
+        )
+        if url is not None:
+            # A presigned URL: short-lived, so it must not be cached.
+            return RedirectResponse(url, 307, headers={"Cache-Control": "no-store"})
     if stored.path is not None:
         # On local disk: FileResponse adds range requests (seeking in videos).
         return FileResponse(stored.path, media_type=content_type, headers=headers)

@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import sys
 from pathlib import Path
+from typing import Any
 
 from fast_chat_server.core.signing import SigningKey
 
@@ -156,6 +157,97 @@ def _cmd_user(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_media(args: argparse.Namespace) -> int:
+    from fast_chat_server.settings import Settings
+
+    settings = Settings()
+    if args.media_command == "copy-from-local":
+        return asyncio.run(_media_copy_from_local(settings, args))
+    return asyncio.run(_media_check(settings, args))
+
+
+async def _media_copy_from_local(settings: Any, args: argparse.Namespace) -> int:
+    """Copy every file of a local media directory into the configured store."""
+    import shutil
+
+    from fast_chat_server.core.ids import random_string
+    from fast_chat_server.media_store import LocalStore
+    from fast_chat_server.services.media import create_store
+
+    if settings.media.backend == "local":
+        print(
+            "media.backend is local: set FCS_MEDIA__BACKEND (and the store's settings) "
+            "to the store to copy into first",
+            file=sys.stderr,
+        )
+        return 1
+    source = LocalStore(Path(args.source) if args.source else settings.media.store_path)
+    if not source.root.is_dir():
+        print(f"{source.root} is not a directory", file=sys.stderr)
+        return 1
+    target = create_store(settings.media)
+    await target.start()
+    copied = skipped = 0
+    try:
+        async for key in source.list_keys():
+            if not args.overwrite and await target.get(key) is not None:
+                skipped += 1
+                continue
+            # put() may consume its file: hand it a copy, never the original.
+            tmp = target.staging_dir / f"copy.{random_string(12)}.tmp"
+            try:
+                await asyncio.to_thread(shutil.copyfile, source.path(key), tmp)
+                await target.put(key, tmp)
+            finally:
+                tmp.unlink(missing_ok=True)
+            copied += 1
+            if copied % 100 == 0:
+                print(f"copied {copied} files...", file=sys.stderr)
+    finally:
+        await target.close()
+    print(f"copied {copied} files to {target.name}, skipped {skipped} already there")
+    return 0
+
+
+async def _media_check(settings: Any, args: argparse.Namespace) -> int:
+    """Compare the database's media rows with the files in the store."""
+    from sqlalchemy import select
+
+    from fast_chat_server.services.media import create_store, local_key
+    from fast_chat_server.services.remote_media import remote_key
+    from fast_chat_server.storage import Database
+    from fast_chat_server.storage.models import Media, RemoteMedia
+
+    db = Database(settings.database_url)
+    store = create_store(settings.media)
+    await store.start()
+    try:
+        async with db.read() as session:
+            expected = {local_key(m) for m in (await session.scalars(select(Media.media_id)))}
+            rows = await session.execute(select(RemoteMedia.origin, RemoteMedia.media_id))
+            expected |= {remote_key(origin, media_id) for origin, media_id in rows}
+        stored = {key async for key in store.list_keys()}
+    finally:
+        await store.close()
+        await db.close()
+    missing = sorted(expected - stored)
+    unreferenced = sorted(stored - expected)
+    print(f"{len(expected)} media rows, {len(stored)} files in the {store.name} store")
+    for title, keys in (
+        ("rows with no file (downloads are 404)", missing),
+        ("files with no row (safe to delete)", unreferenced),
+    ):
+        if keys:
+            print(f"{len(keys)} {title}:")
+            for key in keys[: args.limit]:
+                print(f"  {key}")
+            if len(keys) > args.limit:
+                print(f"  ... and {len(keys) - args.limit} more")
+    if not missing and not unreferenced:
+        print("everything matches")
+    return 1 if missing else 0
+
+
 def _cmd_mock_oidc(args: argparse.Namespace) -> int:
     try:
         import uvicorn
@@ -224,6 +316,22 @@ def main(argv: list[str] | None = None) -> int:
     demote = user_sub.add_parser("no-admin", help="remove a user's server admin rights")
     demote.add_argument("username")
     user.set_defaults(func=_cmd_user)
+
+    media = sub.add_parser("media", help="maintain the media store")
+    media_sub = media.add_subparsers(dest="media_command", required=True)
+    copy = media_sub.add_parser(
+        "copy-from-local",
+        help="copy files from a local media directory into the configured store (e.g. S3)",
+    )
+    copy.add_argument("--source", help="the local directory (default: FCS_MEDIA__STORE_PATH)")
+    copy.add_argument(
+        "--overwrite", action="store_true", help="copy files the store already has, too"
+    )
+    check = media_sub.add_parser(
+        "check", help="report media rows with no file, and files with no row"
+    )
+    check.add_argument("--limit", type=int, default=20, help="keys to list per problem")
+    media.set_defaults(func=_cmd_media)
 
     mock = sub.add_parser("mock-oidc", help="run a fake GitLab OIDC provider (development only)")
     mock.add_argument("--host", default="127.0.0.1")
