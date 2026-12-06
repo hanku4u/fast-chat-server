@@ -1,5 +1,8 @@
 # Quick start
 
+For developers. New to Python or to running servers? Follow
+[Getting started, step by step](getting-started.md) instead.
+
 Four ways in, from least to most work:
 
 0. [From PyPI, with passwords](#0-from-pypi-with-passwords-no-docker-no-checkout):

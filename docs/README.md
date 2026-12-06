@@ -9,6 +9,7 @@ please fix the page.
 
 | Page | Covers |
 |---|---|
+| [getting-started.md](getting-started.md) | Step by step for people new to running software: install, a chat server, your team, agents, everyone's own AI provider, backups |
 | [quickstart.md](quickstart.md) | Running the demo, and mounting the server with an agent in your own FastAPI app |
 | [architecture.md](architecture.md) | Layers, `MatrixServer`, mounting with `install()`, lifespan, the write path and fan-out, workers |
 | [configuration.md](configuration.md) | Every setting (`FCS_` environment variables), the `fcs` CLI, Docker and Compose |

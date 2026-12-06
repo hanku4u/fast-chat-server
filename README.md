@@ -14,7 +14,9 @@ and frontend teams build their own clients with `matrix-js-sdk`.
 - **LLM agents** defined in Python on top of Pydantic AI. They appear in rooms as
   ordinary users.
 
-New here? Start with the [quick start](docs/quickstart.md). Developer
+New here? [Getting started, step by step](docs/getting-started.md) takes you from an
+empty computer to a team chat with AI agents, with every command explained. Developers
+in a hurry: the [quick start](docs/quickstart.md). Developer
 documentation, one page per part of the code, is in [`docs/`](docs/README.md). What is missing and planned next is in
 [`docs/ROADMAP.md`](docs/ROADMAP.md); the original design and decisions log is
 [`docs/PLAN.md`](docs/PLAN.md).
