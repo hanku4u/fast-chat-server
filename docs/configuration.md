@@ -130,6 +130,10 @@ Details: [`authentication.md`](authentication.md).
 | `max_upload_bytes` | `int` | `52428800` (50 MiB) | Larger uploads get `413 M_TOO_LARGE`; also returned as `m.upload.size` from the media config endpoint |
 | `max_bytes_per_user` | `int \| None` | `None` | Total bytes of local media one user may store; an upload past it gets `413 M_TOO_LARGE`. `None` means no quota |
 | `allow_unauthenticated_download` | `bool` | `False` | Serve the deprecated unauthenticated `/_matrix/media/v3/download` paths |
+| `remote_fetch` | `bool` | `True` | Fetch other servers' media over federation when local users ask for it, and keep a copy. Only servers that `federation` allows are asked |
+| `remote_max_bytes` | `int \| None` | `None` | Largest remote file to fetch (`None`: `max_upload_bytes`); larger ones get `502 M_TOO_LARGE` |
+| `remote_timeout_seconds` | `float` | `60` | Limit for one remote fetch, start to finish |
+| `remote_retry_seconds` | `float` | `30` | After a failed fetch, return the same error for this long before asking the origin again |
 
 ## `metrics` (`MetricsSettings`)
 

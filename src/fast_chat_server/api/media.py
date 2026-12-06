@@ -34,21 +34,35 @@ def _config(server: Server) -> dict[str, Any]:
     return {"m.upload.size": server.settings.media.max_upload_bytes}
 
 
-async def _download(
-    server: Server, server_name: str, media_id: str, filename: str | None = None
-) -> Response:
-    row, stored = await server.media.get(server_name, media_id)
-    name = filename or row.upload_name
-    content_type = row.content_type
+def content_disposition(content_type: str, name: str | None) -> str:
+    """``inline`` for types browsers may render, else ``attachment``; with the name."""
     disposition = "inline" if content_type in INLINE_TYPES else "attachment"
+    return f"{disposition}; filename*=utf-8''{quote(name)}" if name else disposition
+
+
+def safe_content_type(content_type: str) -> str:
+    """The stored type, unless it couldn't be sent as a header value."""
+    if not content_type or any(c in content_type for c in "\r\n\0"):
+        return "application/octet-stream"
+    return content_type
+
+
+async def _download(
+    server: Server,
+    server_name: str,
+    media_id: str,
+    filename: str | None = None,
+    *,
+    allow_remote: bool = True,
+) -> Response:
+    row, stored = await server.media.get(server_name, media_id, allow_remote=allow_remote)
+    content_type = safe_content_type(row.content_type)
     headers = {
         "Content-Security-Policy": "sandbox; default-src 'none'; script-src 'none'; "
         "plugin-types application/pdf; style-src 'unsafe-inline'; media-src 'self'; "
         "object-src 'self';",
         "Cross-Origin-Resource-Policy": "cross-origin",
-        "Content-Disposition": f"{disposition}; filename*=utf-8''{quote(name)}"
-        if name
-        else disposition,
+        "Content-Disposition": content_disposition(content_type, filename or row.upload_name),
     }
     if stored.path is not None:
         # On local disk: FileResponse adds range requests (seeking in videos).
@@ -103,8 +117,13 @@ async def upload(
 @legacy_router.get("/download/{server_name}/{media_id}")
 @legacy_router.get("/download/{server_name}/{media_id}/{filename}")
 async def legacy_download(
-    server: Server, server_name: str, media_id: str, filename: str | None = None
+    server: Server,
+    server_name: str,
+    media_id: str,
+    filename: str | None = None,
+    allow_remote: bool = True,
 ) -> Response:
     if not server.settings.media.allow_unauthenticated_download:
         raise MatrixError(404, ErrCode.NOT_FOUND, "Use /_matrix/client/v1/media/download")
-    return await _download(server, server_name, media_id, filename)
+    # Servers falling back to this path send allow_remote=false: serve only what we have.
+    return await _download(server, server_name, media_id, filename, allow_remote=allow_remote)

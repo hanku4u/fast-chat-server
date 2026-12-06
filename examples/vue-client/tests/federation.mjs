@@ -1,7 +1,7 @@
 // Two servers: a room on eng.localhost with a member from sales.localhost, history
 // from before the join (backfill), messages and reactions both ways, and an agent
 // on one server answering a user on the other.
-import { composerOf } from "./harness.mjs";
+import { composerOf, makePng } from "./harness.mjs";
 
 export async function federation(s, { eng, sales }) {
   const carol = await s.login(sales, "carol", "Carol Chen");
@@ -34,6 +34,13 @@ export async function federation(s, { eng, sales }) {
   await msg.getByTitle("React").click();
   await msg.getByRole("button", { name: "🎉" }).click();
   await carol.locator("article", { hasText: "Hello from sales.localhost!" }).getByRole("button", { name: /🎉/ }).waitFor({ timeout: 30000 });
+
+  // Images both ways: each server fetches the other's upload over federation.
+  await alice.locator("input[type=file]").first().setInputFiles({ name: "eng-chart.png", mimeType: "image/png", buffer: makePng(80, 40) });
+  await carol.waitForFunction(() => document.querySelector("article img[alt='eng-chart.png']")?.naturalWidth === 80, null, { timeout: 30000 });
+  await carol.locator("input[type=file]").first().setInputFiles({ name: "sales-chart.png", mimeType: "image/png", buffer: makePng(30, 60) });
+  await alice.waitForFunction(() => document.querySelector("article img[alt='sales-chart.png']")?.naturalHeight === 60, null, { timeout: 30000 });
+  await s.screenshot(carol, "10a-federation-images");
 
   // Carol adds her server's helpdesk agent; it answers alice, who is on eng.
   await carol.getByRole("button", { name: "Members" }).click();

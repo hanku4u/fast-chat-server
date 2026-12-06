@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlencode
 
@@ -113,10 +115,7 @@ class FederationClient:
         signed: bool = True,
         timeout: float = 30.0,
     ) -> Any:
-        if not self.server.settings.federation.allows(destination):
-            raise FederationError(destination, "federation with this server is not allowed")
-        if destination == self.server.settings.server_name:
-            raise FederationError(destination, "refusing to federate with ourselves")
+        self._check_destination(destination)
         uri = path
         if query:
             uri += "?" + urlencode(query, doseq=True)
@@ -162,6 +161,57 @@ class FederationClient:
                 data,
             )
         return data
+
+    def _check_destination(self, destination: str) -> None:
+        if not self.server.settings.federation.allows(destination):
+            raise FederationError(destination, "federation with this server is not allowed")
+        if destination == self.server.settings.server_name:
+            raise FederationError(destination, "refusing to federate with ourselves")
+
+    @asynccontextmanager
+    async def stream(
+        self,
+        destination: str,
+        path: str,
+        *,
+        query: dict[str, Any] | None = None,
+        signed: bool = True,
+        timeout: float = 30.0,
+    ) -> AsyncIterator[httpx.Response]:
+        """GET ``path`` and yield the response with its body unread, whatever its
+        status, for bodies too large to hold in memory (media). Transport errors,
+        including while the caller reads the body, raise ``FederationError``."""
+        self._check_destination(destination)
+        uri = path
+        if query:
+            uri += "?" + urlencode(query, doseq=True)
+        headers = {"Authorization": self.authorization("GET", destination, uri)} if signed else {}
+        endpoint = endpoint_label(path)
+        metrics, tracing = self.server.metrics, self.server.tracing
+        start = time.perf_counter()
+        result = "error"
+        with tracing.span(
+            f"federation GET {endpoint}",
+            {"http.request.method": "GET", "server.address": destination},
+            kind="client",
+        ) as span:
+            tracing.inject(headers)
+            try:
+                url = await self.base_url(destination) + uri
+                async with self.server.http.stream(
+                    "GET", url, headers=headers, timeout=timeout
+                ) as resp:
+                    result = str(resp.status_code)
+                    if span is not None:
+                        span.set_attribute("http.response.status_code", resp.status_code)
+                    yield resp
+            except httpx.HTTPError as exc:
+                raise FederationError(destination, f"request failed: {exc!r}") from exc
+            finally:
+                metrics.federation_requests.labels(destination, endpoint, result).inc()
+                metrics.federation_duration.labels(destination, endpoint).observe(
+                    time.perf_counter() - start
+                )
 
     async def get_json(self, destination: str, path: str, **kw: Any) -> Any:
         return await self.request("GET", destination, path, **kw)

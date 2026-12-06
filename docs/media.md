@@ -22,7 +22,9 @@ both with the client CORS settings (`cors.allow_origins`):
 | GET | `{prefix}/_matrix/media/v3/config` | yes | Same response |
 | GET | `{prefix}/_matrix/client/v1/media/download/{serverName}/{mediaId}[/{fileName}]` | yes | Authenticated download |
 | GET | `{prefix}/_matrix/client/v1/media/thumbnail/{serverName}/{mediaId}` | yes | Returns the original file; `width`, `height`, `method` are not read |
-| GET | `{prefix}/_matrix/media/v3/download/{serverName}/{mediaId}[/{fileName}]` | no | 404 `M_NOT_FOUND` unless `media.allow_unauthenticated_download` is true |
+| GET | `{prefix}/_matrix/media/v3/download/{serverName}/{mediaId}[/{fileName}]` | no | 404 `M_NOT_FOUND` unless `media.allow_unauthenticated_download` is true. `allow_remote=false` serves only copies already kept, never fetches |
+| GET | `/_matrix/federation/v1/media/download/{mediaId}` | `X-Matrix` | Other servers download our uploads (`api/federation/media.py`); see [Media across servers](#media-across-servers) |
+| GET | `/_matrix/federation/v1/media/thumbnail/{mediaId}` | `X-Matrix` | Same, returns the original file |
 
 Not implemented (404 `M_UNRECOGNIZED`): the legacy `/_matrix/media/v3/thumbnail`
 path, `preview_url` (both prefixes), asynchronous upload (`POST
@@ -62,11 +64,11 @@ the same usage.
 
 ### Download and thumbnail
 
-`_download()` calls `MediaService.get(server_name, media_id)`, which raises 404
-`M_NOT_FOUND` when:
+`_download()` calls `MediaService.get(server_name, media_id)`. When
+`server_name` is another server, it goes to `RemoteMediaService` (see
+[Media across servers](#media-across-servers)). For this server's media it
+raises 404 `M_NOT_FOUND` when:
 
-- `server_name` is not this server (the message is "Remote media is not
-  supported"),
 - the media ID does not match `^[A-Za-z0-9_-]{1,255}$` (this also blocks path
   traversal; see the test below),
 - there is no `media` row, or the row is quarantined,
@@ -130,6 +132,79 @@ not used for deduplication.
 With several workers, every worker must see the same `store_path` (a shared
 volume); nothing in the code replicates files.
 
+## Media across servers
+
+An `mxc://` URI names the server that holds the file. Each server keeps its own
+users' uploads in its own store; other servers download them over federation
+and keep a copy. Servers never share storage.
+
+### Serving our uploads (`api/federation/media.py`)
+
+`GET /_matrix/federation/v1/media/download/{mediaId}` (and `/thumbnail/`, which
+returns the original) require a valid `X-Matrix` signature from a server that
+`federation.allows()`. They serve only this server's uploads
+(`MediaService.get_local`), never copies of other servers' media; quarantined or
+unknown IDs are 404. The body is the spec's `multipart/mixed` with exactly two
+parts, written as a stream by `federation/multipart.py:write_media`:
+
+```
+--<boundary>
+Content-Type: application/json
+
+{}
+--<boundary>
+Content-Type: image/png
+Content-Disposition: inline; filename*=utf-8''chart.png
+
+<the file>
+--<boundary>--
+```
+
+### Fetching other servers' media (`services/remote_media.py`)
+
+`RemoteMediaService.get(origin, media_id)`:
+
+1. If `remote_media` has a row for `(origin, media_id)` and the store has the
+   file, serve it (404 if quarantined). `last_access_ts` is refreshed at most
+   hourly. A row whose file is missing is fetched again.
+2. Otherwise, 404 unless `media.remote_fetch` is on, federation allows the
+   origin, and the request allows fetching (not `allow_remote=false`).
+3. Fetch, with concurrent requests for the same media sharing one download
+   (per process). The whole fetch is limited to `remote_timeout_seconds`:
+   - A signed `GET /_matrix/federation/v1/media/download/{mediaId}` on the origin
+     (`FederationClient.stream`), parsed as it arrives by `read_media`, which
+     writes the file to the staging directory and stops past
+     `media.remote_limit` (`remote_max_bytes`, else `max_upload_bytes`).
+   - If the media part is a `Location` redirect, one unsigned `GET` of that URL.
+     Only `https` is followed, never to an IP literal outside the global range
+     (`check_redirect`), and the target's own redirects are not followed. Host
+     names are not resolved first, so a name that resolves to a private address
+     is not caught; with `federation.mode = "open"`, block outbound traffic from
+     the server to private ranges at the network level as well.
+   - If the origin answers `404` or `400` with `M_UNRECOGNIZED` (a server from
+     before spec v1.11), the deprecated `GET /_matrix/media/v3/download/{origin}/{mediaId}?allow_remote=false`.
+4. Store the file under `remote/<origin>/<first 2 chars>/<media_id>` and insert
+   (or update) the `remote_media` row: content type, file name (from the
+   part's `Content-Disposition`), size, SHA-256, `fetched_ts`, `last_access_ts`.
+   If another worker inserted the same row at the same moment, its row is used
+   (both wrote the same key).
+
+Errors returned to the client:
+
+| Cause | Response |
+|---|---|
+| The origin says 404, or fetching isn't allowed | 404 `M_NOT_FOUND` |
+| Larger than the limit, or the origin says `M_TOO_LARGE` | 502 `M_TOO_LARGE` |
+| The origin says 504 `M_NOT_YET_UPLOADED` | 504 `M_NOT_YET_UPLOADED` (not remembered) |
+| Unreachable, timed out, malformed response, refused redirect | 502 `M_UNKNOWN` "Couldn't fetch the media from …" |
+
+Failures other than `M_NOT_YET_UPLOADED` are remembered in memory for
+`remote_retry_seconds`, during which the same error is returned without asking
+the origin again.
+
+Downloads of remote media get the same `Content-Type`, `Content-Disposition`
+and `Content-Security-Policy` rules as local media.
+
 ## Settings (`MediaSettings` in `settings.py`)
 
 | Setting | Env variable | Default | Meaning |
@@ -139,6 +214,10 @@ volume); nothing in the code replicates files.
 | `max_upload_bytes` | `FCS_MEDIA__MAX_UPLOAD_BYTES` | 50 MiB | Upload limit; also reported as `m.upload.size` |
 | `max_bytes_per_user` | `FCS_MEDIA__MAX_BYTES_PER_USER` | `None` | Optional per-user storage quota in bytes |
 | `allow_unauthenticated_download` | `FCS_MEDIA__ALLOW_UNAUTHENTICATED_DOWNLOAD` | `false` | Enables the legacy `/_matrix/media/v3/download` path |
+| `remote_fetch` | `FCS_MEDIA__REMOTE_FETCH` | `true` | Fetch other servers' media over federation for local users (only servers federation allows) |
+| `remote_max_bytes` | `FCS_MEDIA__REMOTE_MAX_BYTES` | `None` (= `max_upload_bytes`) | Largest remote file to fetch |
+| `remote_timeout_seconds` | `FCS_MEDIA__REMOTE_TIMEOUT_SECONDS` | `60` | Limit for a whole remote fetch |
+| `remote_retry_seconds` | `FCS_MEDIA__REMOTE_RETRY_SECONDS` | `30` | How long a failed fetch is remembered before trying again (0: never remembered) |
 
 ## Administration
 
@@ -168,3 +247,13 @@ URI. `GET /_fcs/admin/v1/server` reports the total media count and bytes.
   unquarantine (download 404/200), deletion removes the row and the file.
 - `tests/e2e/js/e2e.mjs`: `uploadContent` and an authenticated download with
   `matrix-js-sdk`.
+- `tests/integration/test_federated_media.py`: two servers. Fetch and keep (served
+  with the origin down), one fetch for concurrent requests, the federation
+  endpoint (signature required, the two-part body, quarantine), copies not served
+  onwards, failures (404, unreachable and remembered, too large leaves nothing),
+  `remote_fetch` off, `allow_remote=false`, a pre-v1.11 server, redirects
+  (followed, and refused into private addresses), a 1 MiB file.
+- `tests/unit/test_multipart.py`: the multipart reader and writer, split at every
+  chunk size, malformed bodies, the size limit.
+- `examples/vue-client/tests/federation.mjs`: an image posted on each server
+  displays for the user on the other.

@@ -293,6 +293,28 @@ class Media(Base):
     quarantined: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
+class RemoteMedia(Base):
+    """A copy of another server's media, fetched over federation for local users.
+
+    Separate from ``media``: another server's media IDs may equal ours. The file's
+    store key is ``remote/<origin>/<first two characters>/<media_id>``.
+    """
+
+    __tablename__ = "remote_media"
+
+    origin: Mapped[str] = mapped_column(String(255), primary_key=True)
+    media_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    content_type: Mapped[str] = mapped_column(String(255))
+    upload_name: Mapped[str | None] = mapped_column(Text)
+    size: Mapped[int] = mapped_column(BigInteger)
+    sha256: Mapped[str] = mapped_column(String(64))
+    fetched_ts: Mapped[int] = mapped_column(BigInteger)
+    # Updated at most hourly when the copy is served; copies unused for
+    # media.remote_cache_days are removed.
+    last_access_ts: Mapped[int] = mapped_column(BigInteger, index=True)
+    quarantined: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
 # --- agents ---------------------------------------------------------------------
 
 
