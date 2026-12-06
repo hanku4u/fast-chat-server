@@ -14,6 +14,7 @@ from fast_chat_server.agents.triggers import Trigger, on
 from fast_chat_server.core.ids import UserID
 
 ReplyMode = Literal["auto", "thread", "reply", "message"]
+Credentials = Literal["server", "user"]
 DepsFactory = Callable[[AgentContext[Any]], "AppDepsT | Awaitable[AppDepsT]"]
 RoomFilter = Sequence[str] | Callable[[str], bool] | None
 
@@ -43,6 +44,10 @@ class MatrixAgent(Generic[AppDepsT]):
         approval_power_level: power level needed to approve tool calls.
         max_runs_per_minute: per room; extra triggers are ignored.
         usage_limits: Pydantic AI usage limits for each run (tokens, requests).
+        credentials: whose model and key runs it: ``"server"`` (``model``, on the
+            operator's key) or ``"user"`` (the provider and model the person asking
+            set up in their settings; ``model`` is then not used). ``None``: the
+            server's ``agents.credentials`` setting.
         agent: adopt an existing ``pydantic_ai.Agent`` instead of creating one.
     """
 
@@ -65,6 +70,7 @@ class MatrixAgent(Generic[AppDepsT]):
         auto_join: bool = True,
         max_runs_per_minute: int = 20,
         usage_limits: UsageLimits | None = None,
+        credentials: Credentials | None = None,
         agent: Agent[AgentContext[AppDepsT], str] | None = None,
         **agent_kwargs: Any,
     ) -> None:
@@ -83,6 +89,9 @@ class MatrixAgent(Generic[AppDepsT]):
         self.auto_join = auto_join
         self.max_runs_per_minute = max_runs_per_minute
         self.usage_limits = usage_limits
+        if credentials not in (None, "server", "user"):
+            raise ValueError('credentials must be "server", "user" or None')
+        self.credentials: Credentials | None = credentials
         self.user_id: str | None = None  # set when registered with a server
         if agent is None:
             agent = Agent(

@@ -181,6 +181,24 @@ Needs the `tracing` extra (OpenTelemetry).
 | `sample_ratio` | `float` (0..1) | `1.0` | Parent-based trace ID ratio sampler (own provider only) |
 | `agent_content` | `bool` | `False` | Include prompts and model replies on agent spans |
 
+## `agents` (`AgentSettings`)
+
+Whose LLM provider agents run on. See `docs/agents.md`, "People's own providers".
+
+| Setting | Type | Default | Meaning |
+|---|---|---|---|
+| `credentials` | `"server" \| "user"` | `"server"` | `server`: each agent runs on the model it was registered with, on the operator's key. `user`: agents run on the provider each person sets up in their settings, and don't answer people who haven't. An agent can override this with `MatrixAgent(credentials=...)` |
+| `credentials_key` | `SecretStr \| None` | `None` | Encrypts the API keys people save: 32 random bytes, base64 (`openssl rand -base64 32`). Needed when any agent uses `user`; the server refuses to start without it. Changing it makes saved keys unreadable, so people have to enter them again |
+| `credentials_key_file` | `Path \| None` | `None` | A file holding the same, instead of `credentials_key` |
+| `openai` | `bool` | `True` | Offer OpenAI itself (`https://api.openai.com/v1`) |
+| `allowed_base_urls` | `list[str]` | `[]` | OpenAI-compatible servers people may choose (Ollama, vLLM, LiteLLM...), e.g. `["http://ollama.internal:11434/v1"]`. Exact base URLs; they may be on private networks |
+| `allow_public_base_urls` | `bool` | `False` | Also accept any other `https` base URL a person enters, if its host resolves to public addresses only (checked on every request) |
+| `test_timeout_seconds` | `float` | `15` | Timeout for listing a provider's models from the settings page |
+
+As environment variables: `FCS_AGENTS__CREDENTIALS=user`,
+`FCS_AGENTS__CREDENTIALS_KEY=...`,
+`FCS_AGENTS__ALLOWED_BASE_URLS='["http://ollama.internal:11434/v1"]'`.
+
 ## Signing key
 
 The signing key signs this server's events and federation requests. Keep it

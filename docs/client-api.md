@@ -86,6 +86,8 @@ token is required.
 | GET | `{prefix}/_fcs/v1/server` | no | Server name, version, base URL, federation mode, encryption, SSO, `dev_login`, `password_login`, `registration`, `password_min_length`, default room version |
 | GET | `{prefix}/_fcs/v1/account` | yes | The caller's `user_id`, `admin`, `has_password` and `identity_providers` (e.g. `["gitlab"]`) |
 | GET | `{prefix}/_fcs/v1/agents` | yes | Agent catalogue; only when the agents runtime is used (`agents/api.py`) |
+| GET, PUT, DELETE | `{prefix}/_fcs/v1/account/llm` | yes | The caller's own LLM provider for agents; only with the agents runtime. See `docs/agents.md` |
+| POST | `{prefix}/_fcs/v1/account/llm/models` | yes | The models a provider offers (also checks the key) |
 
 ### Login and session (`api/client/auth.py`)
 

@@ -22,13 +22,15 @@ client and federate like any other event.
 | `agents/context.py` | `AgentContext` (`ctx.deps` in tools) and `RoomHandle` |
 | `agents/history.py` | room events to Pydantic AI `ModelMessage`s |
 | `agents/runtime.py` | `AgentRuntime`: provisioning, dispatch, runs, approvals, run records |
-| `agents/api.py` | `GET .../_fcs/v1/agents`, the agent catalogue |
+| `agents/api.py` | `GET .../_fcs/v1/agents`, the agent catalogue, and `.../_fcs/v1/account/llm`, the caller's own provider |
+| `services/llm_providers.py` | `LlmProviderService` (`server.llm`): people's providers, key encryption, base URL checks |
 
 ## Enabling agents
 
 Install the extra: `pip install 'fast-chat-server[agents]'` (it pulls in
-`pydantic-ai-slim>=1.0`). Model provider packages (for example the Anthropic or
-OpenAI SDK) are not included in `pydantic-ai-slim`; install what your model needs.
+`pydantic-ai-slim[openai]>=1.0`: the OpenAI SDK is what people's own providers
+run on). Other model provider packages (for example the Anthropic SDK) are not
+included; install what your agents' own models need.
 
 Register agents on the `MatrixServer`:
 
@@ -71,6 +73,7 @@ the runtime already existed before startup.
 | `auto_join` | `True` | Join rooms when invited |
 | `max_runs_per_minute` | `20` | Per agent and room; triggers beyond it are dropped |
 | `usage_limits` | `None` | Pydantic AI `UsageLimits` applied to every run |
+| `credentials` | `None` | `"server"`: run on `model` (the operator's key). `"user"`: run on the provider and model of the person asking ([People's own providers](#peoples-own-providers)); `model` is then not used. `None`: the `agents.credentials` setting |
 | `agent` | `None` | Adopt an existing `pydantic_ai.Agent` instead of creating one |
 | `**agent_kwargs` | | Forwarded to `pydantic_ai.Agent(...)` when `agent` is not given |
 
@@ -110,6 +113,103 @@ write your own trigger, subclass `Trigger`, set `description`, and implement
 
 Note that with the default display name (the localpart), the mention trigger
 also matches the bare localpart as a word, for example "helper, restart the api".
+
+## People's own providers
+
+By default every agent runs on the model it was registered with, so the
+operator pays for everyone's tokens. With `agents.credentials = "user"` (or
+`MatrixAgent(credentials="user")` for one agent), agents run on the LLM provider
+of **the person who asked** instead, which they set up in their own settings. An
+agent with `credentials="server"` keeps running on the operator's model, so one
+server can have both.
+
+### Setting up
+
+The operator sets `agents.credentials_key` (32 random bytes, base64:
+`openssl rand -base64 32`), which encrypts the keys people save. The server
+refuses to start without it when any agent uses `user`. Then they choose what
+people may pick (`docs/configuration.md`, `agents`):
+
+- **OpenAI** (`agents.openai`, on by default): `https://api.openai.com/v1`, with
+  the person's API key.
+- **OpenAI-compatible servers** listed in `agents.allowed_base_urls`, such as a
+  self-hosted Ollama, vLLM or LiteLLM proxy. They may be on private networks,
+  since an admin listed them. Their key is optional.
+- With `agents.allow_public_base_urls`, any other `https` base URL a person
+  enters, as long as its host resolves to public addresses only.
+
+A person picks the provider, base URL, model and key. Every agent that runs on
+people's providers then uses that model for them; the agent's own `model` is
+not used.
+
+### Who pays
+
+The person whose event started the run: the sender of the mention, direct
+message or command. In a group room each person pays for their own questions.
+A run that pauses for a [tool approval](#approvals) resumes on the original
+requester's provider, whoever approves it.
+
+Someone without a provider (or whose saved key can no longer be read) gets an
+`m.notice` instead of an answer, mentioning them:
+
+```json
+{"msgtype": "m.notice", "body": "Alice: Helper runs on your own AI provider. Set one up in your settings (AI provider) to use it.",
+ "m.mentions": {"user_ids": ["@alice:eng.corp.example"]},
+ "fcs.agent": {"agent": "@helper:eng.corp.example", "model": null, "status": "needs_provider", "user": "@alice:eng.corp.example"}}
+```
+
+It is sent at most once an hour per agent, room and person (a lease on the bus,
+so across workers too); nothing is recorded in `agent_runs`. If the requester
+removed their provider while a run waited for approval, the approval ends the
+run as `error`/`no provider` and the notice is sent.
+
+People on other servers set up providers on their own server, not here, so
+agents on people's providers never run for them (they get a notice saying so,
+if the agent has `trust_remote_users`).
+
+### Keys
+
+- Stored in `user_llm_providers` (migration `0010`), encrypted with
+  XChaCha20-Poly1305 under `agents.credentials_key`, with the user ID as
+  associated data (a row copied to another user doesn't decrypt).
+- Never returned by any API once saved: the account API shows the last four
+  characters, the admin API not even those. They are not in logs, run records,
+  traces or messages.
+- A saved key is only sent to the base URL it was saved with. Changing the
+  provider or base URL needs the key again; leaving `api_key` out then means "no
+  key" for an OpenAI-compatible server, and is refused for OpenAI.
+- An OpenAI-compatible server without a key gets `Authorization: Bearer none`,
+  never the server's own `OPENAI_API_KEY` (which the OpenAI SDK would otherwise
+  fall back to).
+- Base URLs entered by people (`allow_public_base_urls`) must be `https`,
+  without user info, query or fragment. Every request to them, redirects
+  included, checks that the host resolves to public addresses only
+  (`PublicOnlyTransport`). There is still a small window between that check and
+  the connection (DNS rebinding); keep `allow_public_base_urls` off if your
+  network can't tolerate it.
+- If `agents.credentials_key` changes, saved keys can't be decrypted: the
+  account API shows `usable: false`, agents treat the person as having no
+  provider, and they have to enter the key again.
+- Removed when the person removes it, when an admin removes it
+  (`DELETE /_fcs/admin/v1/users/{user_id}/llm`, audited), and when the account
+  is deactivated.
+
+### Account API
+
+All under `{client_prefix}/_fcs/v1`, with an access token, mounted with the
+agent catalogue.
+
+| Method | Path | Does |
+|---|---|---|
+| GET | `/account/llm` | `{"available", "provider", "options", "usage"}`: whether the server has a credentials key; the caller's provider or `null` (`provider`, `model`, `base_url`, `has_api_key`, `api_key_hint`, `updated_ts`, `usable`); what they may choose (`providers`, `base_urls`, `custom_base_urls`); and agent runs on their provider in the last 30 days (`days`, `runs`, `input_tokens`, `output_tokens`) |
+| PUT | `/account/llm` | Body `{"provider": "openai" \| "openai_compatible", "model", "base_url"?, "api_key"?}`. Leave `api_key` out to keep the saved key (same provider and base URL only); `""` for no key (OpenAI-compatible only). Response `{"provider": {...}}` |
+| DELETE | `/account/llm` | `{"removed": bool}` |
+| POST | `/account/llm/models` | Body `{"provider", "base_url"?, "api_key"?}` (same key rules). Asks the provider for `GET {base_url}/models`, which also checks the key. `{"models": [...]}`, or `400` with the provider's error |
+
+Errors: `400 M_INVALID_PARAM` for a provider, base URL, model or key that isn't
+allowed or valid; `400 M_UNKNOWN` when the provider can't be reached or
+answers with an error; `403 M_FORBIDDEN` on `PUT` and `/models` without
+`agents.credentials_key`.
 
 ## What tools see (`context.py`)
 
@@ -258,7 +358,8 @@ Each run inserts a row in `agent_runs` (`storage/models.py`) with status
 | `run_id` | `secrets.token_hex(8)` |
 | `agent_user_id`, `room_id`, `trigger_event_id`, `requester` | What started it |
 | `status` | `running`, `done`, `awaiting_approval` or `error` |
-| `model` | `MatrixAgent.model_name` at start |
+| `model` | `MatrixAgent.model_name` at start, or the requester's model |
+| `paid_by` | `server` (the agent's own model) or `user` (the requester's provider) |
 | `input_tokens`, `output_tokens`, `requests`, `tool_calls` | From Pydantic AI usage, added up across the original and resumed parts of a run |
 | `active_ms` | Time spent running, added up across the parts of a run; the wait for an approval is not included |
 | `error` | `repr()` of the exception, `"cancelled"`, `"interrupted"` or `"could not send the approval request"` |
@@ -280,7 +381,9 @@ Every message the runtime sends (`_send`) carries:
 "fcs.agent": {"agent": "@helpdesk:eng.corp.example", "model": "...", "run_id": "...", "status": "done"}
 ```
 
-`status` is `done`, `awaiting_approval` or `error`. Final answers use
+`status` is `done`, `awaiting_approval`, `error` or `needs_provider` (see
+[People's own providers](#peoples-own-providers)). `model` is the model that
+answered: the requester's own for agents on people's providers. Final answers use
 `msgtype: m.text`; error notices and approval requests use `m.notice`. Messages a
 tool sends through `RoomHandle` do not carry this field unless the tool adds it.
 
@@ -337,10 +440,16 @@ returns:
 
 ```json
 {"agents": [{"user_id": "...", "display_name": "...", "description": "...",
-  "avatar_url": null, "model": "...", "triggers": ["mention", "command !ticket"],
+  "avatar_url": null, "model": "...", "credentials": "server",
+  "triggers": ["mention", "command !ticket"],
   "commands": ["!ticket"], "tools": [{"name": "...", "description": "...",
-  "requires_approval": false}], "reply_mode": "auto"}]}
+  "requires_approval": false}], "reply_mode": "auto"}],
+ "provider_configured": false}
 ```
+
+`credentials` is `"user"` for agents that run on the caller's own provider
+(their `model` is then `null`), and `provider_configured` whether the caller has
+a provider those agents can use.
 
 ## Observability
 
@@ -443,6 +552,10 @@ put their approval back (see Approvals).
   told in the room.
 - **Approval feedback.** Unauthorized decisions get no reply. The notice text
   mentions only reactions, though replies work too.
+- **People's own providers** speak the OpenAI Chat Completions API only (OpenAI
+  and compatible servers). There are no per-person budgets or limits beyond
+  the agent's `usage_limits` and `max_runs_per_minute`, and people on other
+  servers can't use agents that run on people's providers.
 - Not built yet (PLAN section 7): streaming replies with `m.replace` edits (the
   `streaming` status), `on.history(...)` options, built-in toolsets, an admin
   view of runs, per-agent budgets beyond `usage_limits`, and handling of
@@ -478,7 +591,22 @@ put their approval back (see Approvals).
 | `test_plain_thread_message_is_not_an_approval` | `is_falling_back` thread messages |
 | `test_approval_runs_are_counted_once_without_the_wait` | Run counter, approval counter, `active_ms` |
 
-Both modules are skipped when `pydantic_ai` is not installed.
+`tests/integration/test_agent_providers.py` covers people's own providers,
+against a fake OpenAI-compatible server (`LlmProviderService.route_to_app`):
+
+| Test | Covers |
+|---|---|
+| `test_agents_need_the_askers_own_provider` | The hourly `needs_provider` notice, the account API, listing models, the key kept out of responses and stored encrypted, the answer on the person's model and key, `paid_by`, usage |
+| `test_each_person_pays_for_their_own_questions` | Two people, two providers; `Bearer none` without a key |
+| `test_server_paid_agents` | `credentials="server"` next to agents on people's providers |
+| `test_user_agents_need_a_credentials_key` | Settings validation, startup checks |
+| `test_a_saved_key_stays_with_its_base_url` | Keeping a key, never sending it to another base URL, allowed base URLs, provider errors |
+| `test_public_base_urls` | `allow_public_base_urls`: https only, IP literals, public-address check on each request |
+| `test_approved_runs_stay_on_the_askers_provider` | Approvals resume on the requester's provider; a removed provider ends the run |
+| `test_admin_and_deactivation` | Admin counts, details, removal, audit, deactivation |
+| `test_a_changed_credentials_key` | Unreadable keys after a key change; no credentials key |
+
+These modules are skipped when `pydantic_ai` is not installed.
 `tests/integration/test_observability.py::test_agent_metrics_and_spans` checks
 the agent metrics and that message content stays out of spans by default; it
 is skipped without `pydantic_ai` too.

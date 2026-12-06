@@ -36,7 +36,7 @@ dependencies = [
 [project.optional-dependencies]
 postgres = ["asyncpg>=0.29"]
 redis = ["redis>=5.0"]
-agents = ["pydantic-ai-slim>=1.0"]
+agents = ["pydantic-ai-slim[openai]>=1.0"]
 server = ["uvicorn[standard]>=0.30"]
 # Media in S3 or an S3-compatible store (Ceph RGW, MinIO, R2...).
 s3 = ["aiobotocore>=2.15"]
