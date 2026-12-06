@@ -5,7 +5,17 @@ import ApprovalCard from "./ApprovalCard.vue";
 import UserAvatar from "./UserAvatar.vue";
 import { formatSize, mediaUrl } from "../lib/media";
 import { errorText, me, track } from "../lib/session";
-import { isAgent, notify, openAiSettings, openThread, powerLevel, providerConfigured } from "../lib/store";
+import {
+  connectedServices,
+  isAgent,
+  notify,
+  openAiSettings,
+  openConnections,
+  openThread,
+  powerLevel,
+  providerConfigured,
+  serviceNames,
+} from "../lib/store";
 import { type MessageItem, nameOf } from "../lib/timeline";
 import { COMPOSER, type ComposerTarget } from "./composer";
 
@@ -40,6 +50,14 @@ const canRedact = computed(
 );
 const canEdit = computed(() => mine.value && !props.item.redacted && !props.item.media && props.item.msgtype === "m.text");
 const replyParent = computed(() => (props.item.replyTo ? props.byId.get(props.item.replyTo) : undefined));
+/** For an agent's "connect first" notice to me: the services I still haven't connected. */
+const connectAsked = computed(() => {
+  const agent = props.item.agent;
+  if (agent?.status !== "needs_connection" || agent.user !== c.getUserId() || agent.reason === "remote") return [];
+  const services = agent.services ?? [];
+  // A refused or unreadable token: what this client knows may be out of date, so always offer it.
+  return agent.reason === "missing" ? services.filter((s) => !connectedServices.value.has(s)) : services;
+});
 const isImage = computed(() => props.item.media && (props.item.msgtype === "m.image" || props.item.media.mimetype?.startsWith("image/")));
 
 const mediaSrc = ref<string | null>(null);
@@ -171,6 +189,11 @@ function readerName(userId: string): string {
       <ApprovalCard v-if="item.approval" :room="room" :item="item" />
       <div v-if="item.agent?.status === 'needs_provider' && item.agent.user === c.getUserId() && !providerConfigured" class="provider-cta">
         <button class="primary" @click="openAiSettings">Set up AI provider</button>
+      </div>
+      <div v-if="connectAsked.length" class="provider-cta">
+        <button class="primary" @click="openConnections(connectAsked[0])">
+          {{ item.agent?.reason === "missing" ? "Connect" : "Reconnect" }} {{ connectAsked.map((s) => serviceNames[s] ?? s).join(" and ") }}
+        </button>
       </div>
 
       <div v-if="item.failed" class="failed small">

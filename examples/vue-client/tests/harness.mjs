@@ -20,6 +20,8 @@ export const ENG_PORT = port("FCS_TEST_ENG_PORT", 18008);
 export const SALES_PORT = port("FCS_TEST_SALES_PORT", 18009);
 export const LLM_PORT = port("FCS_TEST_LLM_PORT", 19010);
 export const LLM_BASE_URL = `http://127.0.0.1:${LLM_PORT}/v1`;
+export const JIRA_PORT = port("FCS_TEST_JIRA_PORT", 19011);
+export const JIRA_BASE_URL = `http://127.0.0.1:${JIRA_PORT}`;
 
 /**
  * A fake OpenAI-compatible server for agents on people's own providers: two
@@ -61,6 +63,51 @@ function startFakeLlm() {
     });
   });
   return new Promise((r) => llmServer.listen(LLM_PORT, "127.0.0.1", r));
+}
+
+/**
+ * A fake self-hosted Jira for the Tracker agent: personal access tokens as bearer
+ * tokens, "who am I", a search for my issues, and comments.
+ */
+export const fakeJira = {
+  tokens: { "bob-jira-token-2468": { name: "bob", displayName: "Bob Brown" } },
+  requests: [],
+  comments: [],
+};
+let jiraServer;
+
+function startFakeJira() {
+  jiraServer = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => (body += chunk));
+    req.on("end", () => {
+      const auth = req.headers.authorization ?? "";
+      const path = new URL(req.url, JIRA_BASE_URL).pathname;
+      fakeJira.requests.push({ method: req.method, path, auth });
+      const who = fakeJira.tokens[auth.replace(/^Bearer /, "")];
+      const send = (status, data) => {
+        res.writeHead(status, { "Content-Type": "application/json" });
+        res.end(data === undefined ? "" : JSON.stringify(data));
+      };
+      if (!who) return send(401, { errorMessages: ["Unauthorized"] });
+      if (req.method === "GET" && path === "/rest/api/2/myself") return send(200, who);
+      if (req.method === "GET" && path === "/rest/api/2/search") {
+        return send(200, {
+          issues: [
+            { key: "OPS-7", fields: { summary: `Roll out the new build (${who.name})` } },
+            { key: "OPS-9", fields: { summary: "Rotate the staging certificates" } },
+          ],
+        });
+      }
+      const comment = path.match(/^\/rest\/api\/2\/issue\/([^/]+)\/comment$/);
+      if (req.method === "POST" && comment) {
+        fakeJira.comments.push({ by: who.name, key: comment[1], body: JSON.parse(body).body });
+        return send(201, { id: "1" });
+      }
+      send(404, { errorMessages: ["not found"] });
+    });
+  });
+  return new Promise((r) => jiraServer.listen(JIRA_PORT, "127.0.0.1", r));
 }
 
 const children = [];
@@ -120,6 +167,10 @@ function serverEnv(name, ownPort, peer, peerPort, data) {
       ? {
           FCS_AGENTS__CREDENTIALS_KEY: Buffer.alloc(32, 7).toString("base64"),
           FCS_AGENTS__ALLOWED_BASE_URLS: JSON.stringify([LLM_BASE_URL]),
+          // and Tracker, which works with (the fake) Jira as the person who asks.
+          FCS_AGENTS__CONNECTIONS: JSON.stringify([
+            { id: "jira", kind: "jira", base_url: JIRA_BASE_URL, token_url: `${JIRA_BASE_URL}/tokens` },
+          ]),
         }
       : {}),
   };
@@ -130,6 +181,7 @@ export async function startServers() {
   const data = mkdtempSync(join(tmpdir(), "fcs-browser-"));
   for (const name of ["eng", "sales"]) mkdirSync(join(data, name));
   await startFakeLlm();
+  await startFakeJira();
   start("mock-gitlab", ["fcs", "mock-oidc", "--port", String(OIDC_PORT), "--issuer", `http://localhost:${OIDC_PORT}`], {}, RESULTS);
   start("eng", ["python", "examples/demo/server.py"], serverEnv("eng", ENG_PORT, "sales", SALES_PORT, join(data, "eng")), RESULTS);
   start("sales", ["python", "examples/demo/server.py"], serverEnv("sales", SALES_PORT, "eng", ENG_PORT, join(data, "sales")), RESULTS);
@@ -155,6 +207,7 @@ export async function stopServers() {
       : new Promise((r) => child.once("exit", r)),
   );
   llmServer?.close();
+  jiraServer?.close();
   for (const child of children) signal(child, "SIGTERM");
   const timeout = new Promise((r) => setTimeout(r, 10000, "timeout"));
   if ((await Promise.race([Promise.all(exited), timeout])) === "timeout") {
@@ -168,6 +221,13 @@ export class Session {
     this.browser = browser;
     this.pages = [];
     this.errors = [];
+    /** Failed requests a scenario expects (method and URL patterns). */
+    this.expected = [];
+  }
+
+  /** Don't count a failed request matching this pattern (e.g. a refused token) as an error. */
+  expectFailure(pattern) {
+    this.expected.push(pattern);
   }
 
   async login(base, user, name) {
@@ -178,7 +238,8 @@ export class Session {
       // Every client probes the admin API once to decide whether to show the
       // admin link: a 403 there is expected.
       if (r.status() >= 400 && !(r.status() === 403 && r.url().includes("/_fcs/admin/"))) {
-        this.errors.push(`${user}: HTTP ${r.status()} ${r.request().method()} ${r.url()}`);
+        const line = `HTTP ${r.status()} ${r.request().method()} ${r.url()}`;
+        if (!this.expected.some((p) => p.test(line))) this.errors.push(`${user}: ${line}`);
       }
     });
     await page.goto(base);

@@ -2,12 +2,13 @@
 import type { IMyDevice } from "matrix-js-sdk";
 import { onMounted, ref } from "vue";
 import AiProviderSettings from "./AiProviderSettings.vue";
+import ConnectionsSettings from "./ConnectionsSettings.vue";
 import ModalDialog from "./ModalDialog.vue";
 import UserAvatar from "./UserAvatar.vue";
 import { type Account, account, formatTs } from "../lib/fcs";
 import { uploadAvatar } from "../lib/media";
 import { changePassword, errorText, logout, me } from "../lib/session";
-import { loadMyProfile, myProfile, notify, profileSection } from "../lib/store";
+import { connectionFocus, loadMyProfile, myProfile, notify, profileSection } from "../lib/store";
 import { type ThemeChoice, themeChoice } from "../lib/theme";
 
 const themes: { id: ThemeChoice; label: string }[] = [
@@ -19,7 +20,11 @@ const themes: { id: ThemeChoice; label: string }[] = [
 const emit = defineEmits<{ close: [] }>();
 // Opened at the AI provider section (from an agent's notice)?
 const focusAi = profileSection.value === "ai";
+// Or at Connections (from an agent that needs one), at one service.
+const openConnections = profileSection.value === "connections";
+const focusConnection = connectionFocus.value;
 profileSection.value = null;
+connectionFocus.value = null;
 const c = me();
 const displayName = ref(myProfile.value.displayname ?? "");
 const devices = ref<IMyDevice[]>([]);
@@ -118,6 +123,7 @@ async function removeDevice(id: string): Promise<void> {
     </div>
 
     <AiProviderSettings :focus="focusAi" />
+    <ConnectionsSettings :open="openConnections" :focus="focusConnection" />
 
     <template v-if="acct?.has_password">
       <h3>Password</h3>

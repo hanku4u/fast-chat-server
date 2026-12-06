@@ -1,7 +1,7 @@
 // App-wide UI state shared between components.
 import { Preset, type Room } from "matrix-js-sdk";
 import { computed, ref, shallowRef } from "vue";
-import { type AdminServer, admin, type AgentInfo, listAgents } from "./fcs";
+import { type AdminServer, admin, type AgentInfo, connections, listAgents } from "./fcs";
 import { errorText, me, track } from "./session";
 
 export type View = "chat" | "admin";
@@ -15,7 +15,13 @@ export const agents = shallowRef<AgentInfo[]>([]);
 /** Whether I have an AI provider that agents on people's providers can use. */
 export const providerConfigured = ref(false);
 /** The profile dialog section to show when it opens. */
-export const profileSection = ref<"ai" | null>(null);
+export const profileSection = ref<"ai" | "connections" | null>(null);
+/** The service to focus in the Connections section when the profile opens. */
+export const connectionFocus = ref<string | null>(null);
+/** Company services I have a usable connection to, by id. */
+export const connectedServices = ref<Set<string>>(new Set());
+/** Names of the services people can connect, by id. */
+export const serviceNames = ref<Record<string, string>>({});
 export const adminInfo = shallowRef<AdminServer | null>(null);
 export const dialog = ref<null | "create" | "createSpace" | "explore" | "dm" | "profile" | "invite" | "settings">(null);
 /** The room the invite and settings dialogs act on (not always the open one). */
@@ -61,6 +67,26 @@ export function openAiSettings(): void {
   dialog.value = "profile";
 }
 
+/** Open my profile at the Connections section, at one service if given. */
+export function openConnections(serviceId?: string): void {
+  connectionFocus.value = serviceId ?? null;
+  profileSection.value = "connections";
+  dialog.value = "profile";
+}
+
+/** The company services an agent works with that I haven't connected. */
+export function missingConnections(userId: string): { id: string; name: string }[] {
+  const agent = agents.value.find((a) => a.user_id === userId);
+  return (agent?.connections ?? []).filter((s) => !connectedServices.value.has(s.id));
+}
+
+export async function loadConnections(): Promise<void> {
+  const account = await connections.get();
+  const services = account?.available ? account.services : [];
+  connectedServices.value = new Set(services.filter((s) => s.connection?.usable).map((s) => s.id));
+  serviceNames.value = Object.fromEntries(services.map((s) => [s.id, s.name]));
+}
+
 export async function loadAgents(): Promise<void> {
   const catalogue = await listAgents();
   agents.value = catalogue.agents;
@@ -76,7 +102,7 @@ export async function loadMyProfile(): Promise<void> {
 }
 
 export async function loadExtras(): Promise<void> {
-  const [, info] = await Promise.allSettled([loadAgents(), admin.server(), loadMyProfile()]);
+  const [, info] = await Promise.allSettled([loadAgents(), admin.server(), loadMyProfile(), loadConnections()]);
   if (info.status === "fulfilled") adminInfo.value = info.value;
 }
 

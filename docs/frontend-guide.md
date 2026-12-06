@@ -194,6 +194,7 @@ Mounted next to the client API (`<base_url>/_fcs/v1`):
 | `GET /_fcs/v1/account` | how the signed-in user signs in: `has_password`, `identity_providers` |
 | `GET /_fcs/v1/agents` | LLM agents on this server (when agents are enabled); `credentials: "user"` marks agents that run on the caller's own AI provider, and `provider_configured` says whether the caller has one |
 | `GET/PUT/DELETE /_fcs/v1/account/llm`, `POST .../models` | The caller's own AI provider for those agents; see [`agents.md`](agents.md#account-api) |
+| `GET /_fcs/v1/account/connections`, `PUT/DELETE .../{service}` | The caller's connections to company services (GitLab, Jira, ...) that agents use to act as them. In the agent catalogue, `connections` lists the services an agent needs (with `connected`), and `approval_by: "requester"` means only the person who asked can approve its tool calls; see [`agents.md`](agents.md#connections-to-company-services) |
 | `/_fcs/admin/v1/...` | Server administration, for users in the server's admin groups; see [`admin.md`](admin.md) |
 
 With `FCS_ENABLE_DOCS=true`, each API part serves OpenAPI docs, e.g.

@@ -8,8 +8,12 @@ export interface AgentInfoField {
   model?: string;
   run_id?: string;
   status?: string;
-  /** For "needs_provider" notices: who has to set up an AI provider. */
+  /** For "needs_provider" and "needs_connection" notices: who has to act. */
   user?: string;
+  /** For "needs_connection" notices: the services to connect. */
+  services?: string[];
+  /** For "needs_connection" notices: "missing", "refused", "unreadable" or "remote". */
+  reason?: string;
 }
 
 export interface ApprovalRequest {
@@ -18,6 +22,9 @@ export interface ApprovalRequest {
   approve_key: string;
   deny_key: string;
   min_power_level?: number;
+  /** "requester": only the person who asked may approve (the tools act as them). */
+  approval_by?: "power_level" | "requester";
+  requester?: string;
 }
 
 export interface Reaction {

@@ -9,8 +9,10 @@ import {
   canInvite,
   isAgent,
   isDirect,
+  missingConnections,
   notify,
   openAiSettings,
+  openConnections,
   openRoomDialog,
   ownProviderAgent,
   panel,
@@ -100,6 +102,45 @@ const providerGate = computed(() => {
     .filter((m) => m.userId !== c.getUserId() && ["join", "invite"].includes(m.membership ?? ""))
     .every((m) => ownProviderAgent(m.userId));
 });
+// Agents here that work with company services as me, which I haven't connected.
+const needConnections = computed(() => {
+  track();
+  return props.room
+    .getMembers()
+    .filter((m) => ["join", "invite"].includes(m.membership ?? ""))
+    .map((m) => ({ userId: m.userId, missing: missingConnections(m.userId) }))
+    .filter((a) => a.missing.length > 0);
+});
+const connectionNames = computed(() =>
+  [...new Map(needConnections.value.flatMap((a) => a.missing).map((s) => [s.id, s.name])).values()].join(" and "),
+);
+const firstMissing = computed(() => needConnections.value[0]?.missing[0]?.id);
+const needConnectionAgents = computed(() =>
+  needConnections.value.map((a) => nameOfAgent(a.userId)).join(", "),
+);
+function nameOfAgent(userId: string): string {
+  return props.room.getMember(userId)?.name ?? userId;
+}
+/** A direct chat with such an agent: nothing to say until I connect. */
+const connectionGate = computed(() => {
+  track();
+  if (providerGate.value || !direct.value || !needConnections.value.length) return false;
+  const waiting = new Set(needConnections.value.map((a) => a.userId));
+  return props.room
+    .getMembers()
+    .filter((m) => m.userId !== c.getUserId() && ["join", "invite"].includes(m.membership ?? ""))
+    .every((m) => waiting.has(m.userId));
+});
+const connectionHintKey = computed(() => `fcs.connectionHintDismissed.${props.room.roomId}`);
+const connectionHintDismissed = ref(false);
+watch(connectionHintKey, (key) => (connectionHintDismissed.value = localStorage.getItem(key) === "1"), {
+  immediate: true,
+});
+function dismissConnectionHint(): void {
+  localStorage.setItem(connectionHintKey.value, "1");
+  connectionHintDismissed.value = true;
+}
+
 const hintKey = computed(() => `fcs.aiHintDismissed.${props.room.roomId}`);
 const hintDismissed = ref(false);
 watch(hintKey, (key) => (hintDismissed.value = localStorage.getItem(key) === "1"), { immediate: true });
@@ -282,6 +323,13 @@ onUnmounted(() => document.removeEventListener("visibilitychange", markRead));
       </p>
       <button class="primary" @click="openAiSettings">Set up AI provider</button>
     </div>
+    <div v-else-if="connectionGate" class="provider-gate connection-gate" role="status">
+      <p>
+        <b>{{ needConnectionAgents }}</b> works with {{ connectionNames }} as you, with your access. Connect your
+        account to chat with it.
+      </p>
+      <button class="primary" @click="openConnections(firstMissing)">Connect {{ connectionNames }}</button>
+    </div>
     <template v-else>
       <div v-if="needProvider.length && !hintDismissed" class="provider-hint small" role="status">
         <span>
@@ -290,6 +338,14 @@ onUnmounted(() => document.removeEventListener("visibilitychange", markRead));
         </span>
         <button class="link" @click="openAiSettings">Set up AI provider</button>
         <button class="icon dismiss" title="Dismiss" aria-label="Dismiss" @click="dismissHint">✕</button>
+      </div>
+      <div v-if="needConnections.length && !connectionHintDismissed" class="provider-hint connection-hint small" role="status">
+        <span>
+          <b>{{ needConnectionAgents }}</b> {{ needConnections.length === 1 ? "works" : "work" }} with
+          {{ connectionNames }} as you and won't answer you until you connect it.
+        </span>
+        <button class="link" @click="openConnections(firstMissing)">Connect {{ connectionNames }}</button>
+        <button class="icon dismiss" title="Dismiss" aria-label="Dismiss" @click="dismissConnectionHint">✕</button>
       </div>
       <MessageComposer :room="room" />
     </template>
