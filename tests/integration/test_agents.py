@@ -514,13 +514,15 @@ async def test_agents_write_documents_and_work_from_the_latest_version(database_
             room,
             {
                 "msgtype": "m.file",
-                "body": "Release notes (version 2)",
+                "body": "Release notes for helper (version 2)",  # names the agent
                 "filename": "release-notes.md",
                 "url": url,
                 "info": {"mimetype": "text/markdown", "size": len(text)},
                 "fcs.artifact": {**meta, "version": 2},
             },
         )
+        await hs.agents_idle()
+        assert len(seen) == 1  # saving a version doesn't ask the agent anything
         room_handle = RoomHandle(hs.server, room, BOT)
         (latest,) = await room_handle.artifacts()
         assert (latest.version, latest.sender) == (2, bob.user_id)

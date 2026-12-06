@@ -63,7 +63,7 @@ on its own.
    - "open a ticket: printer on floor 3 is jammed": this tool needs approval. Approve or deny it on the card, which reacts ✅ or ❌ on the request.
    - "list tickets" (answered in Markdown, shown as a table)
    - "export tickets" (sends a CSV file to download)
-   - "write a ticket report" (shares a Markdown document, an artifact)
+   - "write a ticket report" (a Markdown document: click its card to open it beside the chat)
 
    In a group room, add an agent from *Room details* and @mention it, or start a message with `!help`. It answers in a thread. **Echo** repeats what you say.
 

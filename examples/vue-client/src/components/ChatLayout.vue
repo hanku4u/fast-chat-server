@@ -11,6 +11,7 @@ import SideBar from "./SideBar.vue";
 import SpaceHome from "./SpaceHome.vue";
 import SpaceRail from "./SpaceRail.vue";
 import StartChatDialog from "./StartChatDialog.vue";
+import ArtifactPanel from "./ArtifactPanel.vue";
 import ThreadPanel from "./ThreadPanel.vue";
 import { computed } from "vue";
 import { me, track } from "../lib/session";
@@ -45,6 +46,7 @@ const dialogRoom = computed(() => {
     </section>
     <RoomInfo v-if="room && panel === 'info'" :key="`info-${room.roomId}`" :room="room" />
     <ThreadPanel v-if="room && panel === 'thread'" :room="room" />
+    <ArtifactPanel v-if="room && panel === 'artifact'" :key="`artifact-${room.roomId}`" :room="room" />
   </div>
   <CreateRoomDialog v-if="dialog === 'create'" @close="dialog = null" />
   <CreateSpaceDialog v-if="dialog === 'createSpace'" @close="dialog = null" />
@@ -59,9 +61,12 @@ const dialogRoom = computed(() => {
 .layout { display: grid; grid-template-columns: 72px 15rem 1fr; height: 100vh; }
 .layout.with-panel { grid-template-columns: 72px 15rem 1fr 16.5rem; }
 .layout.with-panel:has(.thread-panel) { grid-template-columns: 72px 15rem 1fr 24rem; }
+/* A document gets about half of the room (a split view). */
+.layout.with-panel:has(.artifact-panel) { grid-template-columns: 72px 15rem minmax(20rem, 1fr) minmax(22rem, 1.1fr); }
 .empty { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 2rem; text-align: center; background: var(--panel); }
 @media (max-width: 60rem) {
   .layout.with-panel { grid-template-columns: 72px 13rem 1fr 15rem; }
+  .layout.with-panel:has(.artifact-panel) { grid-template-columns: 72px 13rem minmax(14rem, 1fr) minmax(16rem, 1fr); }
 }
 .center { justify-content: center; }
 </style>

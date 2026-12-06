@@ -43,6 +43,35 @@ export interface MediaInfo {
   height?: number;
 }
 
+/** A document (artifact) version a message carries: its fcs.artifact field. */
+export interface ArtifactRef {
+  id: string;
+  kind: "markdown" | "text" | "csv";
+  title: string;
+  version: number;
+}
+
+const ARTIFACT_KINDS = new Set(["markdown", "text", "csv"]);
+
+/** The fcs.artifact of a file message, or undefined (not one, or malformed). */
+export function artifactOf(content: Record<string, any>): ArtifactRef | undefined {
+  const a = content["fcs.artifact"];
+  if (content.msgtype !== "m.file" || typeof content.url !== "string" || !content.url.startsWith("mxc://")) return undefined;
+  if (!a || typeof a !== "object") return undefined;
+  if (typeof a.id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(a.id)) return undefined;
+  if (!ARTIFACT_KINDS.has(a.kind) || typeof a.title !== "string" || !a.title.trim()) return undefined;
+  if (!Number.isInteger(a.version) || a.version < 1) return undefined;
+  return { id: a.id, kind: a.kind, title: a.title.trim().slice(0, 200), version: a.version };
+}
+
+/** One version of a document, as sent in the room. */
+export interface ArtifactVersion extends ArtifactRef {
+  eventId: string;
+  sender: string;
+  ts: number;
+  media: MediaInfo;
+}
+
 export interface MessageItem {
   kind: "message";
   id: string;
@@ -58,6 +87,9 @@ export interface MessageItem {
   pending: boolean;
   failed: boolean;
   media?: MediaInfo;
+  artifact?: ArtifactRef;
+  /** For a document version: whether it's the latest one loaded. */
+  artifactLatest?: boolean;
   replyTo?: string;
   threadRoot?: string;
   thread?: { count: number; lastTs: number; lastSender: string };
@@ -189,6 +221,8 @@ export interface BuiltTimeline {
   /** All thread replies, by root event ID, oldest first. */
   threads: Map<string, MessageItem[]>;
   byId: Map<string, MessageItem>;
+  /** Each document's versions in the loaded timeline, by artifact ID, oldest first. */
+  artifacts: Map<string, ArtifactVersion[]>;
 }
 
 export function buildTimeline(room: Room, myUserId: string): BuiltTimeline {
@@ -230,6 +264,7 @@ export function buildTimeline(room: Room, myUserId: string): BuiltTimeline {
   const main: TimelineItem[] = [];
   const threads = new Map<string, MessageItem[]>();
   const byId = new Map<string, MessageItem>();
+  const artifacts = new Map<string, ArtifactVersion[]>();
 
   for (const event of events) {
     const type = event.getType();
@@ -263,6 +298,7 @@ export function buildTimeline(room: Room, myUserId: string): BuiltTimeline {
       pending: !!event.status && event.status !== EventStatus.SENT,
       failed: event.status === EventStatus.NOT_SENT,
       media: redacted ? undefined : mediaOf(content),
+      artifact: redacted || edit ? undefined : artifactOf(content),
       replyTo: rel?.is_falling_back ? undefined : rel?.["m.in_reply_to"]?.event_id,
       threadRoot: threadRootOf(event),
       reactions: [...(reactions.get(id)?.values() ?? [])],
@@ -279,11 +315,21 @@ export function buildTimeline(room: Room, myUserId: string): BuiltTimeline {
       }
     }
     byId.set(id, item);
+    if (item.artifact && item.media && !item.pending) {
+      const versions = artifacts.get(item.artifact.id) ?? [];
+      versions.push({ ...item.artifact, eventId: id, sender: item.sender, ts: item.ts, media: item.media });
+      artifacts.set(item.artifact.id, versions);
+    }
     if (item.threadRoot) {
       threads.set(item.threadRoot, [...(threads.get(item.threadRoot) ?? []), item]);
     } else {
       main.push(item);
     }
+  }
+
+  for (const versions of artifacts.values()) {
+    const last = versions.at(-1);
+    if (last) byId.get(last.eventId)!.artifactLatest = true;
   }
 
   for (const [root, replies] of threads) {
@@ -293,7 +339,7 @@ export function buildTimeline(room: Room, myUserId: string): BuiltTimeline {
       rootItem.thread = { count: replies.length, lastTs: last.ts, lastSender: last.sender };
     }
   }
-  return { main, threads, byId };
+  return { main, threads, byId, artifacts };
 }
 
 /** Messages from others after my read receipt (the server reports no unread counts). */

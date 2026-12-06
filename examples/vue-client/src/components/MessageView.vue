@@ -11,6 +11,7 @@ import {
   isAgent,
   notify,
   openAiSettings,
+  openArtifact,
   openConnections,
   openThread,
   powerLevel,
@@ -89,6 +90,9 @@ async function download(): Promise<void> {
 }
 
 // Formatted text (headings, lists, tables, code), sanitized: it comes from the network.
+const kindLabel = computed(
+  () => ({ markdown: "Document", text: "Text", csv: "Table" })[props.item.artifact?.kind ?? "text"],
+);
 const richHtml = computed(() => (props.item.html && !props.item.media ? sanitizeHtml(props.item.html) : ""));
 
 // Plain text with links and mentions (rendered as text nodes: no HTML from the network).
@@ -170,6 +174,16 @@ function readerName(userId: string): string {
       </a>
 
       <p v-if="item.redacted" class="body deleted">Message deleted</p>
+      <div v-else-if="item.artifact && item.media" class="artifact-card">
+        <button class="open" :title="`Open ${item.artifact.title}`" @click="openArtifact(item.artifact.id, item.artifactLatest ? null : item.artifact.version)">
+          <span class="doc-icon" aria-hidden="true">{{ item.artifact.kind === "csv" ? "▦" : "📄" }}</span>
+          <span class="doc-text">
+            <span class="doc-title">{{ item.artifact.title }}</span>
+            <span class="muted small">{{ kindLabel }} · version {{ item.artifact.version }}</span>
+          </span>
+        </button>
+        <button class="icon" :aria-label="`Download ${item.media.name}`" title="Download" @click="download">⤓</button>
+      </div>
       <template v-else-if="item.media">
         <div v-if="isImage" class="image">
           <img v-if="mediaSrc" :src="mediaSrc" :alt="item.media.name" @click="download" />
@@ -272,36 +286,18 @@ function readerName(userId: string): string {
 .edited { color: var(--muted); font-size: 0.7rem; margin-left: 0.3rem; }
 .mention { background: var(--accent-soft); color: var(--accent-text); border-radius: 3px; padding: 0 0.2rem; font-weight: 500; }
 .mention.me { background: var(--warn-soft); color: var(--warn); }
-/* Formatted text (sanitized HTML: styled with :deep, since it isn't in this template). */
+/* Formatted text: the .md styles are in style.css (shared with the artifact panel). */
 .rich { white-space: normal; }
-.md :deep(> :first-child) { margin-top: 0; }
-.md :deep(> :last-child) { margin-bottom: 0; }
-.md :deep(p) { margin: 0 0 0.5rem; }
-.md :deep(h1), .md :deep(h2), .md :deep(h3), .md :deep(h4), .md :deep(h5), .md :deep(h6) {
-  margin: 0.75rem 0 0.35rem; line-height: 1.25;
-}
-.md :deep(h1) { font-size: 1.3rem; }
-.md :deep(h2) { font-size: 1.15rem; }
-.md :deep(h3) { font-size: 1.02rem; }
-.md :deep(h4), .md :deep(h5), .md :deep(h6) { font-size: 0.95rem; }
-.md :deep(ul), .md :deep(ol) { margin: 0.25rem 0 0.5rem; padding-left: 1.4rem; }
-.md :deep(li) { margin: 0.1rem 0; }
-.md :deep(blockquote) { margin: 0.35rem 0; padding: 0.1rem 0 0.1rem 0.75rem; border-left: 3px solid var(--border-strong); color: var(--muted); }
-.md :deep(code) { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85em; background: var(--panel-alt); border-radius: 4px; padding: 0.1rem 0.3rem; }
-.md :deep(pre) {
-  background: var(--panel-alt); border: 1px solid var(--border); border-radius: 6px; padding: 0.6rem 0.75rem;
-  overflow-x: auto; margin: 0.35rem 0 0.5rem; max-width: 100%;
-}
-.md :deep(pre code) { background: none; padding: 0; font-size: 0.85rem; white-space: pre; }
-.md :deep(table) { border-collapse: collapse; margin: 0.35rem 0 0.5rem; display: block; overflow-x: auto; max-width: 100%; }
-.md :deep(th), .md :deep(td) { border: 1px solid var(--border-strong); padding: 0.3rem 0.6rem; text-align: left; }
-.md :deep(th) { background: var(--panel-alt); font-weight: 600; }
-.md :deep(hr) { border: none; border-top: 1px solid var(--border); margin: 0.6rem 0; }
-.md :deep(a.mention) { background: var(--accent-soft); color: var(--accent-text); border-radius: 3px; padding: 0 0.2rem; font-weight: 500; text-decoration: none; }
 .quote { display: block; border-left: 3px solid var(--quote-bar); padding: 0.1rem 0.5rem; margin: 0.15rem 0; color: var(--muted); text-decoration: none; font-size: 0.88em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 36rem; }
 .image img { max-width: min(24rem, 100%); max-height: 20rem; border-radius: 8px; margin-top: 0.25rem; cursor: zoom-in; display: block; }
 .placeholder { width: min(16rem, 100%); background: var(--placeholder); border-radius: 8px; margin-top: 0.25rem; }
 .file { margin-top: 0.25rem; display: inline-flex; gap: 0.4rem; align-items: center; background: var(--panel-alt); border: 1px solid var(--border); border-radius: 6px; padding: 0.5rem 0.7rem; }
+.artifact-card { margin-top: 0.25rem; display: inline-flex; align-items: center; gap: 0.25rem; background: var(--panel-alt); border: 1px solid var(--border); border-radius: 8px; padding: 0.25rem 0.35rem 0.25rem 0.25rem; max-width: min(26rem, 100%); }
+.artifact-card .open { display: flex; align-items: center; gap: 0.6rem; background: none; border: none; padding: 0.4rem 0.5rem; text-align: left; min-width: 0; border-radius: 6px; }
+.artifact-card .open:hover { background: var(--hover); }
+.doc-icon { font-size: 1.4rem; line-height: 1; }
+.doc-text { display: flex; flex-direction: column; min-width: 0; }
+.doc-title { font-weight: 600; color: var(--strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .reactions { display: flex; flex-wrap: wrap; gap: 0.25rem; margin-top: 0.3rem; }
 .reaction { padding: 0.1rem 0.45rem; border-radius: 8px; font-size: 0.85rem; background: var(--panel-alt); border: 1px solid transparent; }
 .reaction:hover:not(:disabled) { border-color: var(--border-strong); background: var(--panel-alt); }

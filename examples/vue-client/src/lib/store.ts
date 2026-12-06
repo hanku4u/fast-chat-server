@@ -5,12 +5,15 @@ import { type AdminServer, admin, type AgentInfo, connections, listAgents } from
 import { errorText, me, track } from "./session";
 
 export type View = "chat" | "admin";
-export type Panel = "none" | "info" | "thread";
+export type Panel = "none" | "info" | "thread" | "artifact";
 
 export const view = ref<View>("chat");
 export const currentRoomId = ref<string | null>(localStorage.getItem("fcs.room"));
 export const panel = ref<Panel>("none");
 export const threadRootId = ref<string | null>(null);
+/** The document (artifact ID) the artifact panel shows, and the version picked
+ * (null: the latest, following new versions as they arrive). */
+export const artifactView = ref<{ id: string; version: number | null } | null>(null);
 export const agents = shallowRef<AgentInfo[]>([]);
 /** Whether I have an AI provider that agents on people's providers can use. */
 export const providerConfigured = ref(false);
@@ -39,7 +42,12 @@ export function openRoom(roomId: string | null): void {
   currentRoomId.value = roomId;
   if (roomId) localStorage.setItem("fcs.room", roomId);
   view.value = "chat";
-  if (panel.value === "thread") panel.value = "none";
+  if (panel.value === "thread" || panel.value === "artifact") panel.value = "none";
+}
+
+export function openArtifact(id: string, version: number | null = null): void {
+  artifactView.value = { id, version };
+  panel.value = "artifact";
 }
 
 export function openThread(rootId: string): void {
