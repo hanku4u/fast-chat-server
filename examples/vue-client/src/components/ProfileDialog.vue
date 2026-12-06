@@ -3,9 +3,9 @@ import type { IMyDevice } from "matrix-js-sdk";
 import { onMounted, ref } from "vue";
 import ModalDialog from "./ModalDialog.vue";
 import UserAvatar from "./UserAvatar.vue";
-import { formatTs } from "../lib/fcs";
+import { type Account, account, formatTs } from "../lib/fcs";
 import { uploadAvatar } from "../lib/media";
-import { errorText, logout, me } from "../lib/session";
+import { changePassword, errorText, logout, me } from "../lib/session";
 import { loadMyProfile, myProfile, notify } from "../lib/store";
 import { type ThemeChoice, themeChoice } from "../lib/theme";
 
@@ -24,7 +24,33 @@ const fileInput = ref<HTMLInputElement | null>(null);
 async function loadDevices(): Promise<void> {
   devices.value = (await c.getDevices()).devices.sort((a, b) => (b.last_seen_ts ?? 0) - (a.last_seen_ts ?? 0));
 }
-onMounted(loadDevices);
+const acct = ref<Account | null>(null);
+onMounted(async () => {
+  await loadDevices();
+  acct.value = await account().catch(() => null);
+});
+
+const pw = ref({ current: "", next: "", confirm: "", keepOthers: false });
+const pwBusy = ref(false);
+const pwError = ref("");
+async function savePassword(): Promise<void> {
+  pwError.value = "";
+  if (pw.value.next !== pw.value.confirm) {
+    pwError.value = "The new passwords don't match.";
+    return;
+  }
+  pwBusy.value = true;
+  try {
+    await changePassword(pw.value.current, pw.value.next, pw.value.keepOthers);
+    notify(pw.value.keepOthers ? "Password changed" : "Password changed; your other sessions were signed out");
+    pw.value = { current: "", next: "", confirm: "", keepOthers: false };
+    await loadDevices();
+  } catch (e) {
+    pwError.value = errorText(e);
+  } finally {
+    pwBusy.value = false;
+  }
+}
 
 async function saveName(): Promise<void> {
   try {
@@ -74,7 +100,7 @@ async function removeDevice(id: string): Promise<void> {
           <button class="primary" :disabled="!displayName.trim()">Save</button>
         </form>
         <p class="small muted mono">{{ c.getUserId() }}</p>
-        <p class="small muted">Your account comes from GitLab. Group membership decides which servers you can use.</p>
+        <p v-if="acct?.identity_providers.includes('gitlab')" class="small muted">Your account comes from GitLab. Group membership decides which servers you can use.</p>
       </div>
     </div>
 
@@ -86,6 +112,27 @@ async function removeDevice(id: string): Promise<void> {
         {{ t.label }}
       </label>
     </div>
+
+    <template v-if="acct?.has_password">
+      <h3>Password</h3>
+      <form class="password" @submit.prevent="savePassword">
+        <label for="pw-current">Current password</label>
+        <input id="pw-current" v-model="pw.current" type="password" autocomplete="current-password" required />
+        <div class="row pair">
+          <div>
+            <label for="pw-new">New password</label>
+            <input id="pw-new" v-model="pw.next" type="password" autocomplete="new-password" required />
+          </div>
+          <div>
+            <label for="pw-confirm">Confirm new password</label>
+            <input id="pw-confirm" v-model="pw.confirm" type="password" autocomplete="new-password" required />
+          </div>
+        </div>
+        <label class="inline"><input v-model="pw.keepOthers" type="checkbox" /> Keep my other sessions signed in</label>
+        <p v-if="pwError" class="error small" role="alert">{{ pwError }}</p>
+        <button class="primary" :disabled="pwBusy || !pw.current || !pw.next">{{ pwBusy ? "Changing…" : "Change password" }}</button>
+      </form>
+    </template>
 
     <h3>Sessions</h3>
     <table class="data small">
@@ -113,6 +160,10 @@ async function removeDevice(id: string): Promise<void> {
 .top { align-items: flex-start; gap: 1rem; }
 .grow { flex: 1; min-width: 0; }
 .avatar-button { border: none; display: flex; flex-direction: column; align-items: center; gap: 0.2rem; padding: 0.25rem; }
+.password input:not([type="checkbox"]) { width: 100%; margin-bottom: 0.6rem; }
+.password .pair { gap: 0.75rem; align-items: flex-start; }
+.password .pair > div { flex: 1; }
+.password .inline { margin: 0.25rem 0 0.6rem; }
 h3 { font-size: 0.75rem; text-transform: uppercase; color: var(--muted); margin: 1.5rem 0 0.5rem; }
 .themes { display: flex; gap: 0.75rem; flex-wrap: wrap; }
 .theme { display: flex; flex-direction: column; align-items: center; gap: 0.4rem; margin: 0; cursor: pointer; font-size: 0.85rem; font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--text); }

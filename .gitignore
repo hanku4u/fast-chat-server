@@ -13,4 +13,6 @@ build/
 *.signing.key
 .env
 dump.rdb
+# The web client built into the package (npm run build:package in examples/vue-client).
+src/fast_chat_server/web/
 *.log

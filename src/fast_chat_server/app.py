@@ -33,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.routing import BaseRoute, Mount, Route
 from starlette.types import ASGIApp
 
-from fast_chat_server import __version__
+from fast_chat_server import __version__, web
 from fast_chat_server.api import admin as admin_api
 from fast_chat_server.api import fcs as fcs_api
 from fast_chat_server.api import keys as key_api
@@ -454,6 +454,11 @@ class MatrixServer:
             openapi_url=None,
         )
         app.router.routes.extend(self._routes())
+        if self.settings.web_client:
+            if web.bundled():
+                app.router.routes.extend(web.routes(self))
+            else:
+                logger.info("No bundled web client in this install; serving the API only")
         return app
 
     def _routes(self) -> list[BaseRoute]:

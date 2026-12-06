@@ -65,6 +65,9 @@ function serverEnv(name, ownPort, peer, peerPort, data) {
     FCS_AUTH__SSO_REDIRECT_ALLOWLIST: JSON.stringify([`http://localhost:${ownPort}/*`]),
     // The temporary-user sign-in (local development) is tested on eng.
     FCS_AUTH__DEV_LOGIN: name === "eng" ? "true" : "false",
+    // So is password sign-in, with open sign-up.
+    FCS_AUTH__PASSWORD_LOGIN: name === "eng" ? "true" : "false",
+    FCS_AUTH__REGISTRATION: "open",
     DEMO_WEB_DIR: CLIENT_DIST,
   };
 }

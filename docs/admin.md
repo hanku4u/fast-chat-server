@@ -31,9 +31,14 @@ whose user has `users.is_admin = true`. `require_admin` returns
 `403 M_FORBIDDEN "You are not a server admin"` otherwise; a missing or invalid
 token gives `401` as on any other endpoint.
 
-`is_admin` is set at every SSO login: true if one of the user's GitLab groups
-matches `auth.gitlab.admin_groups` (subgroups included), false otherwise. The
-admin API cannot change it. Consequences:
+For password users (`auth.password_login`), `is_admin` is set with
+`fcs user add --admin`, `fcs user admin` / `no-admin`, or
+`POST /users/{user_id}/admin`, and stays until changed.
+
+For GitLab users, `is_admin` is set at every SSO login: true if one of the
+user's GitLab groups matches `auth.gitlab.admin_groups` (subgroups included),
+false otherwise; a change through the admin API lasts until their next login.
+Consequences:
 
 - Adding someone to the admin group in GitLab takes effect at their next login.
 - Removing someone takes effect at their next login. Until then their existing
@@ -84,7 +89,7 @@ Counts and configuration summary.
 ```json
 {
   "server_name": "eng.corp.example",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "database": "postgresql",
   "bus": "redis",
   "federation": {"mode": "allowlist", "destinations": 3, "failing_destinations": 1},
@@ -126,10 +131,21 @@ filters by status. Response: `{"users": [User, ...], "next_from"?: int}` where
 
 `user_type` is `null` for people and `"agent"` for LLM agents.
 
+#### `POST /users`
+
+Creates a password user; needs `auth.password_login` (else `400 M_FORBIDDEN`),
+whatever `auth.registration` says. Body: `username` (required; `alice` or
+`@alice:server_name`, lowercased), `password` (required; at least
+`auth.password_min_length`), `display_name` (default: the user name), `admin`
+(default `false`). Errors: `400 M_USER_IN_USE`, `M_INVALID_USERNAME`,
+`M_WEAK_PASSWORD`. Writes `create_user` with `{"admin_user": ...}`. Response: the
+new `User`.
+
 #### `GET /users/{user_id}`
 
 A `User` plus:
 
+- `has_password`: whether the user can sign in with a password
 - `devices`: `[{device_id, display_name, last_seen_ts, last_seen_ip}]`
 - `external_ids`: `[{provider, subject}]` (for example `{"provider": "gitlab", "subject": "1002"}`)
 - `rooms`: `{room_id: membership}` for memberships `join`, `invite` and `knock`
@@ -163,6 +179,19 @@ admits the user. Profile, messages and media are kept.
 Sets `is_deactivated = false` and writes `reactivate_user`. Response:
 `{"user_id": ..., "deactivated": false}`. The user has to log in again; rooms
 left during deactivation are not rejoined.
+
+#### `POST /users/{user_id}/password`
+
+Sets a user's password (any local user, including GitLab users, who can then
+sign in either way). Body: `password` (required), `logout_devices` (default
+`true`: signs them out everywhere). Writes `set_password` with
+`{"logout_devices": ...}`. Response: `{"user_id": ...}`.
+
+#### `POST /users/{user_id}/admin`
+
+Body: `{"admin": true}` or `{"admin": false}`. Grants or removes server admin
+rights; admins can't remove their own (`400`). Writes `set_admin` with
+`{"admin_user": ...}`. Response: `{"user_id": ..., "admin": ...}`.
 
 #### `POST /users/{user_id}/logout`
 

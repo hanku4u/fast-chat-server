@@ -12,9 +12,9 @@ access tokens, refresh tokens and devices work. The code lives in:
 | `src/fast_chat_server/api/deps.py` | Token extraction and the `Auth` dependency |
 | `src/fast_chat_server/testing/mock_oidc.py` | A fake GitLab OIDC provider for tests and local development |
 
-There are no passwords. The only way to get an account and a token is GitLab
-SSO followed by `m.login.token`, except in local development with
-`auth.dev_login` (see "Temporary users for development" below).
+Users sign in with GitLab SSO (then `m.login.token`), with a user name and
+password when `auth.password_login` is on (see "Passwords" below), or, in local
+development, as temporary users (`auth.dev_login`). Any combination can be on.
 
 ## Overview of the login flow
 
@@ -184,6 +184,74 @@ immutable user ID) to a Matrix user ID.
 `ensure_local_user` creates local users without an external identity (used for
 agents). It does not change existing users.
 
+## Passwords (`auth.password_login`)
+
+Off by default. When on, `GET /v3/login` lists `m.login.password` first, and
+`/_fcs/v1/server` reports `password_login`, `registration` and
+`password_min_length`, which the web client uses to show its sign-in and sign-up
+forms. Code: `services/passwords.py` (hashing, names, creating users),
+`AuthService.check_password` / `register_password_user` / `change_password`,
+and the endpoints in `api/client/auth.py`.
+
+**Storage.** Hashes are in `user_passwords` (one row per user; migration
+`0008`), not in `users`. A user without a row (GitLab users, agents, temporary
+users) can't sign in with a password; an admin can give them one. Hashes use
+scrypt from the Python standard library (n=2^14, r=8, p=1, 16-byte salt), stored
+as `scrypt$n$r$p$salt$hash`, so the cost can be raised later. Hashing runs in a
+thread, off the event loop.
+
+**User names.** `alice`, `Alice` and `@alice:server_name` all mean
+`@alice:server_name`: names are lowercased, and must then be a valid strict
+localpart (`a-z 0-9 . _ = - / +`), else `400 M_INVALID_USERNAME`. A user ID on
+another server is refused.
+
+**Signing in** (`POST /v3/login`, `type: m.login.password`): the user comes from
+`identifier: {"type": "m.id.user", "user": ...}` or the older top-level `user`;
+other identifier types are `400`. A wrong password and an unknown user both get
+`403 M_FORBIDDEN "Invalid user name or password"`, and take the same time (an
+unknown user is checked against a dummy hash). A deactivated user with the right
+password gets `403 M_USER_DEACTIVATED`. Tokens are issued as for SSO logins
+(`refresh_token`, `device_id`, `initial_device_display_name`).
+
+**Lockout.** Each failure for a user name counts in the bus cache
+(`login_failures:<user_id>`, shared by all workers with Redis). After
+`auth.login_attempts_per_window` (10) failures within
+`auth.login_attempt_window_seconds` (15 min), every attempt for that name gets
+`429 M_LIMIT_EXCEEDED` with `retry_after_ms` until the window ends; a successful
+sign-in resets the count. It's per user name, not per client address: it stops
+guessing one account's password, and also lets someone lock an account out for
+the window. There is no limit per address yet.
+
+**Creating accounts.** `auth.registration` decides who can:
+
+- `admin` (default): only admins, with `fcs user add` (see
+  [configuration.md](configuration.md#fcs-user-)) or the admin API
+  (`POST /_fcs/admin/v1/users`, and "Create user" in the web client's admin
+  console). `POST /v3/register` returns `403 M_FORBIDDEN`.
+- `open`: anyone who can reach the server, with `POST /v3/register` (`username`,
+  `password`, user-interactive auth with one `m.login.dummy` stage, as for
+  temporary users). A taken name is `400 M_USER_IN_USE`, a short password
+  `400 M_WEAK_PASSWORD`. `GET /v3/register/available?username=` checks a name
+  first. New users are never admins.
+
+The first admin comes from `fcs user add NAME --admin`. Admin rights of password
+users are kept in `users.is_admin` and changed with `fcs user admin` /
+`no-admin` or `POST /_fcs/admin/v1/users/{id}/admin`. (For GitLab users, every
+sign-in recomputes it from `auth.gitlab.admin_groups`.)
+
+**Changing a password** (`POST /v3/account/password`): user-interactive auth with
+one `m.login.password` stage, the current password (`auth: {"type":
+"m.login.password", "password": ...}`; an `identifier`, if given, must be the
+caller). Without `auth`: `401` with the flow. A wrong current password counts as
+a failed attempt. `logout_devices` (default `true`) signs out every other device;
+the one making the request stays signed in. Admins set passwords with
+`POST /_fcs/admin/v1/users/{id}/password`, which by default signs the user out
+everywhere.
+
+`GET /_fcs/v1/account` tells a signed-in client whether its user has a password
+(`has_password`) and which identity providers it's linked to; the web client
+shows "Change password" only when there is one.
+
 ## Temporary users for development (`auth.dev_login`)
 
 For running the server and client on one machine without GitLab. Off by default;
@@ -193,6 +261,9 @@ user".
 
 `POST /_matrix/client/v3/register` (`api/client/auth.py`) uses the spec's
 user-interactive auth with a single `m.login.dummy` stage:
+
+When `auth.registration` is also `open`, a `/register` request with a `username`
+creates a password user, and one without creates a temporary user.
 
 1. Without `auth`, or with another stage: `401` with `session`, `flows:
    [{"stages": ["m.login.dummy"]}]` and `params: {}`.
@@ -363,6 +434,11 @@ All under `auth` (`AuthSettings`) and `auth.gitlab` (`GitLabSettings`) in
 | `auth.access_token_lifetime_seconds` | `int` | `3600` | Lifetime of access tokens issued with a refresh token |
 | `auth.non_refreshable_token_lifetime_seconds` | `int \| None` | `604800` (7 days) | Lifetime of access tokens issued without a refresh token; `null`: never expire |
 | `auth.dev_login` | `bool` | `False` | **Local development only.** Anyone who can reach the server can sign in as a new temporary user with a random name, without credentials (`POST /v3/register` with `m.login.dummy`); the client shows "Continue as a temporary user". Works without GitLab configured. A warning is logged at startup |
+| `auth.password_login` | `bool` | `False` | Sign in with a user name and password (`m.login.password`). Works with or without GitLab. Accounts come from `fcs user add`, the admin API / console, or sign-up (below). See [authentication.md](authentication.md#passwords-authpassword_login) |
+| `auth.registration` | `"admin" \| "open"` | `"admin"` | With `password_login`: `admin` = only admins create accounts; `open` = anyone who can reach the server can sign up from the login page (`POST /v3/register`) |
+| `auth.password_min_length` | `int` | `8` | Minimum length of new passwords (1 to 1024) |
+| `auth.login_attempts_per_window` | `int` | `10` | Failed password attempts for one user name before it's locked (`429 M_LIMIT_EXCEEDED`) until the window ends |
+| `auth.login_attempt_window_seconds` | `int` | `900` | The window for those failed attempts |
 | `auth.gitlab.issuer` | `str \| None` | `None` | OIDC issuer URL, e.g. `https://gitlab.corp.example` |
 | `auth.gitlab.client_id` | `str \| None` | `None` | OAuth application ID |
 | `auth.gitlab.client_secret` | `SecretStr \| None` | `None` | OAuth secret (takes precedence over the file) |

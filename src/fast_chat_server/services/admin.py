@@ -16,6 +16,7 @@ from sqlalchemy import JSON, cast, delete, func, or_, select, type_coerce
 from fast_chat_server import __version__
 from fast_chat_server.core.ids import UserID
 from fast_chat_server.errors import ErrCode, MatrixError
+from fast_chat_server.services import passwords
 from fast_chat_server.services.events import MAIN_STREAM, load_event_json
 from fast_chat_server.services.util import LIKE_ESCAPE, contains_pattern, now_ms
 from fast_chat_server.storage.models import (
@@ -210,6 +211,7 @@ class AdminService:
                     for d in devices
                 ],
                 "external_ids": [{"provider": e.provider, "subject": e.subject} for e in external],
+                "has_password": await passwords.stored_hash(session, user_id) is not None,
                 "rooms": {room_id: membership for room_id, membership in memberships},
             }
 
@@ -249,6 +251,52 @@ class AdminService:
         await self.server.auth.logout_all(user_id)
         left = await self._leave_all(user_id, "Account deactivated") if leave_rooms else []
         return {"user_id": user_id, "deactivated": True, "left_rooms": left}
+
+    async def create_user(
+        self,
+        admin: str,
+        username: str,
+        password: object,
+        *,
+        display_name: str | None,
+        is_admin: bool,
+    ) -> dict[str, Any]:
+        """A password user (auth.password_login), whatever auth.registration says."""
+        if not self.server.settings.auth.password_login:
+            raise MatrixError(400, ErrCode.FORBIDDEN, "Password login is disabled")
+        user_id = passwords.user_id_for(username, self._local)
+        checked = passwords.check_new_password(
+            password, self.server.settings.auth.password_min_length
+        )
+        password_hash = await passwords.hash_password_async(checked)
+        async with self.server.transaction() as session:
+            await passwords.create_password_user(
+                session, user_id, password_hash, display_name=display_name, is_admin=is_admin
+            )
+            await self._audit(session, admin, "create_user", user_id, admin_user=is_admin)
+            user = await self._local_user(session, user_id)
+            return self._user_json(user)
+
+    async def set_password(
+        self, admin: str, user_id: str, password: object, *, logout_devices: bool
+    ) -> dict[str, Any]:
+        async with self.server.db.read() as session:
+            await self._local_user(session, user_id)
+        await self.server.auth.change_password(user_id, password, logout_devices=logout_devices)
+        async with self.server.transaction() as session:
+            await self._audit(
+                session, admin, "set_password", user_id, logout_devices=logout_devices
+            )
+        return {"user_id": user_id}
+
+    async def set_admin(self, admin: str, user_id: str, is_admin: bool) -> dict[str, Any]:
+        if user_id == admin and not is_admin:
+            raise MatrixError(400, ErrCode.FORBIDDEN, "You can't remove your own admin rights")
+        async with self.server.transaction() as session:
+            user = await self._local_user(session, user_id)
+            user.is_admin = is_admin
+            await self._audit(session, admin, "set_admin", user_id, admin_user=is_admin)
+        return {"user_id": user_id, "admin": is_admin}
 
     async def reactivate_user(self, admin: str, user_id: str) -> dict[str, Any]:
         async with self.server.transaction() as session:

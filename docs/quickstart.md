@@ -1,16 +1,43 @@
 # Quick start
 
-Three ways in, from least to most work:
+Four ways in, from least to most work:
 
+0. [From PyPI, with passwords](#0-from-pypi-with-passwords-no-docker-no-checkout):
+   `pip install`, one admin, `fcs run`.
 1. [See it running](#1-see-it-running-docker): the demo, one command.
 2. [Run the demo from a checkout](#2-run-the-demo-from-a-checkout-no-docker),
    without Docker.
 3. [Add it to your own FastAPI app](#3-add-it-to-your-own-fastapi-app), with an
    agent, and chat with it from the example client.
 
-Everything here uses the built-in mock GitLab (`fcs mock-oidc`), which has no
+Sections 1 to 3 use the built-in mock GitLab (`fcs mock-oidc`), which has no
 passwords: you pick a user from a list. Swap in real GitLab when you deploy (see
 [Going further](#going-further)).
+
+## 0. From PyPI, with passwords (no Docker, no checkout)
+
+Needs Python 3.11+.
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install 'fast-chat-server[server]'
+export FCS_SERVER_NAME=localhost FCS_AUTH__PASSWORD_LOGIN=true
+export FCS_SIGNING_KEY_PATH=./signing.key
+fcs user add admin --admin      # asks for a password twice
+fcs run                         # http://localhost:8008
+```
+
+Open http://localhost:8008 and sign in as `admin`. The web client comes with the
+package; the data is SQLite (`fcs.db`) and files (`media_store/`) in the current
+directory. To add people:
+
+- **As the admin:** *Server admin > Users > Create user* in the web client, or
+  `fcs user add NAME` on the command line.
+- **Self sign-up:** restart with `FCS_AUTH__REGISTRATION=open`; the login page
+  then has "Create an account". Only do this where you trust everyone who can
+  reach the server.
+
+There are no agents in this setup; section 3 adds one.
 
 ## 1. See it running (Docker)
 

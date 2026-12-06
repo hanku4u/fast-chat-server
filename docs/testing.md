@@ -55,6 +55,7 @@ shares one connection between sessions, which background tasks can disturb.
 | `tests/integration/test_agents_fixes.py` | Regression tests for agent bugs #29–#35: event triggers, approval failures, cancellation and crashes, remote approvers, thread fallbacks, run metrics. |
 | `tests/integration/test_api_ops_fixes.py` | Regression tests for ops, media and API bugs #37–#48: the Docker database path, the removed `--workers` option, startup cleanup, late agent registration, streamed uploads and quotas, 400s for bad input, `/forget`, `publicRooms` totals, remote alias servers. |
 | `tests/integration/test_admin.py` | The admin API. |
+| `tests/integration/test_password_login.py` | `auth.password_login`: off by default; admin-created users; sign-in by name, case and full ID; same answer for wrong password and unknown user; deactivated users; the lockout; open registration and name checks; with `dev_login`; password changes signing out other devices; admin password resets and admin rights; the `fcs user` commands; the standalone app serving the bundled client. |
 | `tests/integration/test_dev_login.py` | `auth.dev_login`: off by default, the dummy-auth registration flow, random temporary users, `inhibit_login`, guests refused, and use without GitLab. |
 | `tests/integration/test_spaces.py` | Spaces: `/v1/rooms/{id}/hierarchy` ordering, who may see which rooms, joining restricted rooms, removed and suggested children, nesting, depth and paging. |
 | `tests/integration/test_openapi.py` | The OpenAPI docs declare the access token; auth errors are unchanged. |

@@ -7,7 +7,10 @@ and frontend teams build their own clients with `matrix-js-sdk`.
 
 - **Storage:** SQLite (single process, zero ops) or Postgres (multiple workers).
 - **Optional Redis or Dragonfly** for shared caches and cross-worker notifications.
-- **Login:** GitLab SSO (OpenID Connect), limited to configured GitLab groups.
+- **Login:** user names and passwords, and/or GitLab SSO (OpenID Connect)
+  limited to configured GitLab groups.
+- **A web client included:** `pip install` and `fcs run` give you a working chat
+  app in the browser.
 - **LLM agents** defined in Python on top of Pydantic AI. They appear in rooms as
   ordinary users.
 
@@ -24,6 +27,21 @@ documentation, one page per part of the code, is in [`docs/`](docs/README.md). W
 > [`examples/vue-client`](examples/vue-client).
 
 ## Quick start
+
+The smallest setup: SQLite, user names and passwords, and the bundled web client.
+
+```bash
+pip install 'fast-chat-server[server]'
+export FCS_SERVER_NAME=localhost FCS_AUTH__PASSWORD_LOGIN=true
+export FCS_SIGNING_KEY_PATH=./signing.key
+fcs user add admin --admin      # asks for a password
+fcs run                         # http://localhost:8008
+```
+
+Open http://localhost:8008 and sign in as `admin`. Create more users in the
+admin console (*Server admin > Users > Create user*), or let people sign up
+themselves with `FCS_AUTH__REGISTRATION=open`. Data goes to `fcs.db` and
+`media_store/` in the current directory.
 
 [`docs/quickstart.md`](docs/quickstart.md) gets you from nothing to chatting
 with an agent in a few minutes, three ways: the Docker demo, the demo from a
@@ -74,6 +92,14 @@ Matrix requires the well-known, key and federation paths at the domain root, so
 only the client API takes the prefix. The server starts and stops with the host
 app's lifespan. Matrix routes have their own error handlers and CORS settings, so
 the host app's middleware choices don't change the Matrix wire format.
+
+## Login with a password
+
+`FCS_AUTH__PASSWORD_LOGIN=true` turns on user name and password sign-in
+(`m.login.password`). Accounts come from `fcs user add NAME [--admin]`, the admin
+API and console, or, with `FCS_AUTH__REGISTRATION=open`, sign-up on the login
+page. It works on its own or next to GitLab. Details, including the lockout after
+repeated failures, are in [`docs/authentication.md`](docs/authentication.md).
 
 ## Login with GitLab
 
@@ -157,16 +183,23 @@ pip install 'fast-chat-server[server]'
 export FCS_SERVER_NAME=eng.corp.example
 export FCS_DATABASE_URL=sqlite+aiosqlite:///./fcs.db
 export FCS_SIGNING_KEY_PATH=./signing.key
+export FCS_AUTH__PASSWORD_LOGIN=true
+fcs user add admin --admin
 fcs run --host 0.0.0.0 --port 8008
 ```
+
+`fcs run` also serves the web client at `/` (turn it off with
+`FCS_WEB_CLIENT=false`). Behind a reverse proxy with TLS, set
+`FCS_PUBLIC_BASEURL=https://chat.example.com`.
 
 Extras add optional parts: `server` (uvicorn, for `fcs run`), `postgres`,
 `redis`, `agents` (Pydantic AI), `metrics`, `tracing`, `testing` (the mock GitLab
 and `TestHomeserver`), and `all`. For example
 `pip install 'fast-chat-server[server,postgres,redis]'`.
 
-Other commands: `fcs migrate` applies database migrations (they also run at
-startup unless `FCS_AUTO_MIGRATE=false`), and `fcs gen-key` creates a signing key.
+Other commands: `fcs user` manages password users (`add`, `passwd`, `admin`,
+`no-admin`), `fcs migrate` applies database migrations (they also run at startup
+unless `FCS_AUTO_MIGRATE=false`), and `fcs gen-key` creates a signing key.
 
 ## Configuration
 

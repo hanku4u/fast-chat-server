@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from fast_chat_server.core.ids import UserID, normalize_localpart, random_string
 from fast_chat_server.errors import ErrCode, MatrixError
+from fast_chat_server.services import passwords
 from fast_chat_server.services.util import now_ms
 from fast_chat_server.storage.models import (
     AccessToken,
@@ -31,6 +32,13 @@ if TYPE_CHECKING:
     from fast_chat_server.app import MatrixServer
 
 LOGIN_TOKEN_TTL_MS = 2 * 60 * 1000
+
+
+async def delete_all_sessions(session: AsyncSession, user_id: str) -> None:
+    """Sign a user out everywhere: every access token, refresh token and device."""
+    await session.execute(delete(AccessToken).where(AccessToken.user_id == user_id))
+    await session.execute(delete(RefreshToken).where(RefreshToken.user_id == user_id))
+    await session.execute(delete(Device).where(Device.user_id == user_id))
 
 
 # Words for temporary users' names (auth.dev_login): @dev-curious-otter-4821.
@@ -290,9 +298,83 @@ class AuthService:
 
     async def logout_all(self, user_id: str) -> None:
         async with self.server.transaction() as session:
-            await session.execute(delete(AccessToken).where(AccessToken.user_id == user_id))
-            await session.execute(delete(RefreshToken).where(RefreshToken.user_id == user_id))
-            await session.execute(delete(Device).where(Device.user_id == user_id))
+            await delete_all_sessions(session, user_id)
+
+    # --- passwords (auth.password_login) -----------------------------------------------
+
+    async def check_password(self, username: str, password: str) -> str:
+        """The user ID for a user name and password, or 403. Too many failures for one
+        user name within auth.login_attempt_window_seconds lock it for the window."""
+        config = self.server.settings.auth
+        user_id = passwords.user_id_for(username, self.server.settings.server_name)
+        key = f"login_failures:{user_id}"
+        failures = int((await self.server.bus.cache.get(key)) or b"0")
+        if failures >= config.login_attempts_per_window:
+            raise MatrixError(
+                429,
+                ErrCode.LIMIT_EXCEEDED,
+                "Too many failed sign-in attempts; try again later",
+                retry_after_ms=config.login_attempt_window_seconds * 1000,
+            )
+        async with self.server.db.read() as session:
+            user = await session.get(User, user_id)
+            stored = await passwords.stored_hash(session, user_id) if user else None
+        if not await passwords.verify_password_async(password, stored) or user is None:
+            await self.server.bus.cache.set(
+                key, str(failures + 1).encode(), ttl_ms=config.login_attempt_window_seconds * 1000
+            )
+            raise MatrixError(403, ErrCode.FORBIDDEN, "Invalid user name or password")
+        if user.is_deactivated:
+            raise MatrixError(403, ErrCode.USER_DEACTIVATED, "This account has been deactivated")
+        await self.server.bus.cache.delete(key)
+        return user_id
+
+    async def register_password_user(
+        self, username: str, password: object, display_name: str | None = None
+    ) -> str:
+        """Open registration: a new user with a password. Returns the user ID."""
+        settings = self.server.settings
+        user_id = passwords.user_id_for(username, settings.server_name)
+        checked = passwords.check_new_password(password, settings.auth.password_min_length)
+        password_hash = await passwords.hash_password_async(checked)
+        async with self.server.transaction() as session:
+            return await passwords.create_password_user(
+                session, user_id, password_hash, display_name=display_name
+            )
+
+    async def change_password(
+        self,
+        user_id: str,
+        new_password: object,
+        *,
+        logout_devices: bool,
+        keep_device: str | None = None,
+    ) -> None:
+        """Set a new password. With logout_devices, every device but keep_device is
+        signed out."""
+        password = passwords.check_new_password(
+            new_password, self.server.settings.auth.password_min_length
+        )
+        password_hash = await passwords.hash_password_async(password)
+        async with self.server.transaction() as session:
+            await passwords.set_password(session, user_id, password_hash)
+            if logout_devices and keep_device is None:
+                await delete_all_sessions(session, user_id)
+            elif logout_devices:
+                others = (
+                    await session.execute(
+                        select(Device.device_id).where(
+                            Device.user_id == user_id, Device.device_id != keep_device
+                        )
+                    )
+                ).scalars()
+                for device_id in list(others):
+                    await self._delete_device_tokens(session, user_id, device_id)
+                    await session.execute(
+                        delete(Device).where(
+                            Device.user_id == user_id, Device.device_id == device_id
+                        )
+                    )
 
     # --- login tokens (SSO hand-off) ---------------------------------------------------
 

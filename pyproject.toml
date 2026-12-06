@@ -83,6 +83,11 @@ path = "src/fast_chat_server/__init__.py"
 [tool.hatch.build.targets.wheel]
 packages = ["src/fast_chat_server"]
 
+# The built web client is git-ignored but shipped (wheel and sdist) when present:
+# release.yml builds it first with `npm run build:package` in examples/vue-client.
+[tool.hatch.build]
+artifacts = ["src/fast_chat_server/web/**"]
+
 # The sdist holds what's needed to build and test the package; not the example
 # client (node_modules), CI config or editor files.
 [tool.hatch.build.targets.sdist]

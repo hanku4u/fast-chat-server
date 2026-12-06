@@ -66,8 +66,23 @@ export interface ServerInfo {
   sso: { enabled: boolean; provider: string };
   /** Local development: sign in as a temporary user without credentials. */
   dev_login?: boolean;
+  /** User name and password sign-in. */
+  password_login?: boolean;
+  /** Who creates password accounts: admins only, or anyone from the login page. */
+  registration?: "admin" | "open";
+  password_min_length?: number;
   default_room_version: string;
 }
+
+export interface Account {
+  user_id: string;
+  admin: boolean;
+  has_password: boolean;
+  identity_providers: string[];
+}
+
+/** How the signed-in user signs in (password, GitLab). */
+export const account = () => call<Account>("/_fcs/v1/account");
 
 export async function serverInfo(): Promise<ServerInfo | null> {
   try {
@@ -109,6 +124,7 @@ export interface AdminUser {
 }
 
 export interface AdminUserDetails extends AdminUser {
+  has_password: boolean;
   devices: { device_id: string; display_name: string | null; last_seen_ts: number | null; last_seen_ip: string | null }[];
   external_ids: { provider: string; subject: string }[];
   rooms: Record<string, string>;
@@ -181,6 +197,11 @@ export const admin = {
   deactivate: (userId: string, leaveRooms: boolean) =>
     post<{ left_rooms: string[] }>(`/users/${enc(userId)}/deactivate`, { leave_rooms: leaveRooms }),
   reactivate: (userId: string) => post(`/users/${enc(userId)}/reactivate`),
+  createUser: (u: { username: string; password: string; display_name?: string; admin: boolean }) =>
+    post<AdminUser>("/users", u),
+  setPassword: (userId: string, password: string, logoutDevices: boolean) =>
+    post(`/users/${enc(userId)}/password`, { password, logout_devices: logoutDevices }),
+  setAdmin: (userId: string, on: boolean) => post(`/users/${enc(userId)}/admin`, { admin: on }),
   logoutUser: (userId: string) => post<{ revoked_tokens: number }>(`/users/${enc(userId)}/logout`),
   rooms: (p: { search?: string; from?: number; limit?: number }) =>
     call<{ rooms: AdminRoom[] } & Page>(`${ADMIN}/rooms${query(p)}`),

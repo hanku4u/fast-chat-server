@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
+    "build:package": "vue-tsc --noEmit && vite build --outDir ../../src/fast_chat_server/web --emptyOutDir",
     "test:browser": "node tests/run.mjs"
   },
   "dependencies": {
