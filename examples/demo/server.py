@@ -14,6 +14,10 @@ Configuration is the usual ``FCS_*`` environment variables, plus:
 * ``DEMO_MODEL``: a Pydantic AI model name; scripted models when unset.
 * ``DEMO_HOST`` / ``DEMO_PORT``: where ``python examples/demo/server.py`` listens.
 
+With ``FCS_AGENTS__CREDENTIALS_KEY`` set (``openssl rand -base64 32``), a third
+agent, Writer, runs on each person's own AI provider: people set up OpenAI or a
+server from ``FCS_AGENTS__ALLOWED_BASE_URLS`` in their profile first.
+
 Run it locally (SQLite, in-memory bus, mock GitLab on :9000)::
 
     uv run fcs mock-oidc --port 9000 &
@@ -195,12 +199,26 @@ echo: MatrixAgent[None] = MatrixAgent(
 )
 
 
+# --- the writer agent (runs on each person's own AI provider) ----------------------------
+
+writer: MatrixAgent[None] = MatrixAgent(
+    localpart="writer",
+    display_name="Writer",
+    description="Helps you write. Runs on your own AI provider: set one up in your profile.",
+    instructions="You help people write: drafts, rewrites and summaries. Be brief.",
+    credentials="user",  # the model and key of whoever asks
+    trust_remote_users=True,
+)
+
+
 # --- the host app ---------------------------------------------------------------------
 
 settings = Settings()
 matrix = MatrixServer(settings)
 matrix.agents.register(helpdesk)  # before the app starts (before or after install())
 matrix.agents.register(echo)
+if settings.agents.has_credentials_key:
+    matrix.agents.register(writer)
 
 app = FastAPI(title="fast-chat-server demo", docs_url=None, redoc_url=None)
 matrix.install(app, client_prefix=CLIENT_PREFIX)

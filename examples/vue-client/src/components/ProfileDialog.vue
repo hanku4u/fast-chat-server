@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import type { IMyDevice } from "matrix-js-sdk";
 import { onMounted, ref } from "vue";
+import AiProviderSettings from "./AiProviderSettings.vue";
 import ModalDialog from "./ModalDialog.vue";
 import UserAvatar from "./UserAvatar.vue";
 import { type Account, account, formatTs } from "../lib/fcs";
 import { uploadAvatar } from "../lib/media";
 import { changePassword, errorText, logout, me } from "../lib/session";
-import { loadMyProfile, myProfile, notify } from "../lib/store";
+import { loadMyProfile, myProfile, notify, profileSection } from "../lib/store";
 import { type ThemeChoice, themeChoice } from "../lib/theme";
 
 const themes: { id: ThemeChoice; label: string }[] = [
@@ -16,6 +17,9 @@ const themes: { id: ThemeChoice; label: string }[] = [
 ];
 
 const emit = defineEmits<{ close: [] }>();
+// Opened at the AI provider section (from an agent's notice)?
+const focusAi = profileSection.value === "ai";
+profileSection.value = null;
 const c = me();
 const displayName = ref(myProfile.value.displayname ?? "");
 const devices = ref<IMyDevice[]>([]);
@@ -112,6 +116,8 @@ async function removeDevice(id: string): Promise<void> {
         {{ t.label }}
       </label>
     </div>
+
+    <AiProviderSettings :focus="focusAi" />
 
     <template v-if="acct?.has_password">
       <h3>Password</h3>

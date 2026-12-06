@@ -64,6 +64,12 @@ on its own.
    - "list tickets"
 
    In a group room, add an agent from *Room details* and @mention it, or start a message with `!help`. It answers in a thread. **Echo** repeats what you say.
+
+   **Writer** runs on each person's own AI provider. It is there when the server
+   has `FCS_AGENTS__CREDENTIALS_KEY` (`openssl rand -base64 32`). Each person
+   picks OpenAI or an allowed self-hosted server (`FCS_AGENTS__ALLOWED_BASE_URLS`,
+   e.g. `'["http://localhost:11434/v1"]'` for Ollama) under *AI provider* in their
+   profile. Until they do, Writer asks them to set one up.
 3. **Federation** (Docker setup). As alice on eng, create a room and invite
    `@carol:sales.localhost`. As carol on sales, accept: the history from before
    she joined loads from eng. Carol can add sales' own Helpdesk, which then

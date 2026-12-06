@@ -40,22 +40,90 @@ export interface AgentInfo {
   display_name: string;
   description: string;
   avatar_url?: string | null;
-  model?: string;
+  /** null for agents that run on the caller's own provider (their model). */
+  model?: string | null;
+  /** "user": the agent runs on the AI provider of the person asking it. */
+  credentials?: "server" | "user";
   triggers: string[];
   commands: string[];
   reply_mode: string;
   tools: { name: string; description?: string; requires_approval: boolean }[];
 }
 
-export async function listAgents(): Promise<AgentInfo[]> {
+export interface AgentCatalogue {
+  agents: AgentInfo[];
+  /** Whether the caller has an AI provider agents on people's providers can use. */
+  provider_configured: boolean;
+}
+
+export async function listAgents(): Promise<AgentCatalogue> {
   try {
-    return (await call<{ agents: AgentInfo[] }>("/_fcs/v1/agents")).agents;
+    const result = await call<AgentCatalogue>("/_fcs/v1/agents");
+    return { agents: result.agents, provider_configured: !!result.provider_configured };
   } catch (e) {
     // Servers without the agent runtime don't have this endpoint.
-    if (e instanceof ApiError && e.status === 404) return [];
+    if (e instanceof ApiError && e.status === 404) return { agents: [], provider_configured: false };
     throw e;
   }
 }
+
+// --- the caller's own AI provider -------------------------------------------------------
+
+export type LlmProviderKind = "openai" | "openai_compatible";
+
+export interface LlmProviderInfo {
+  provider: LlmProviderKind;
+  model: string;
+  /** null for OpenAI itself. */
+  base_url: string | null;
+  has_api_key: boolean;
+  /** The saved key's last four characters (the key itself is never returned). */
+  api_key_hint?: string | null;
+  updated_ts: number;
+  /** false when the saved settings can't be used any more (e.g. the server's key changed). */
+  usable: boolean;
+}
+
+export interface LlmAccount {
+  /** Whether this server lets people set up providers at all. */
+  available: boolean;
+  provider: LlmProviderInfo | null;
+  options: { providers: LlmProviderKind[]; base_urls: string[]; custom_base_urls: boolean };
+  usage: { days: number; runs: number; input_tokens: number; output_tokens: number };
+}
+
+/** What to send: leave api_key out to keep the saved key (same provider and base URL). */
+export interface LlmChoice {
+  provider: LlmProviderKind;
+  base_url?: string;
+  api_key?: string;
+  model?: string;
+}
+
+const LLM = "/_fcs/v1/account/llm";
+
+export const llm = {
+  /** null on servers without agents. */
+  async get(): Promise<LlmAccount | null> {
+    try {
+      return await call<LlmAccount>(LLM);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return null;
+      throw e;
+    }
+  },
+  save: (choice: LlmChoice) =>
+    call<{ provider: LlmProviderInfo }>(LLM, { method: "PUT", body: JSON.stringify(choice) }),
+  remove: () => call<{ removed: boolean }>(LLM, { method: "DELETE" }),
+  /** The provider's models; also checks the base URL and key work. */
+  models: (choice: LlmChoice) =>
+    call<{ models: string[] }>(`${LLM}/models`, { method: "POST", body: JSON.stringify(choice) }),
+};
+
+export const PROVIDER_LABELS: Record<LlmProviderKind, string> = {
+  openai: "OpenAI",
+  openai_compatible: "Self-hosted (OpenAI-compatible)",
+};
 
 export interface ServerInfo {
   server_name: string;
@@ -116,6 +184,12 @@ export interface AdminServer {
     backend: string;
     remote: { count: number; bytes: number; cache_days: number };
   };
+  agents?: {
+    registered: number;
+    credentials: "server" | "user";
+    own_providers_available: boolean;
+    users_with_provider: number;
+  };
 }
 
 export interface AdminUser {
@@ -133,6 +207,8 @@ export interface AdminUserDetails extends AdminUser {
   devices: { device_id: string; display_name: string | null; last_seen_ts: number | null; last_seen_ip: string | null }[];
   external_ids: { provider: string; subject: string }[];
   rooms: Record<string, string>;
+  /** The AI provider they set up for agents (never the key). */
+  llm_provider?: Omit<LlmProviderInfo, "api_key_hint"> | null;
 }
 
 export interface AdminRoom {
@@ -220,6 +296,7 @@ export const admin = {
   setPassword: (userId: string, password: string, logoutDevices: boolean) =>
     post(`/users/${enc(userId)}/password`, { password, logout_devices: logoutDevices }),
   setAdmin: (userId: string, on: boolean) => post(`/users/${enc(userId)}/admin`, { admin: on }),
+  removeLlmProvider: (userId: string) => call(`${ADMIN}/users/${enc(userId)}/llm`, { method: "DELETE" }),
   logoutUser: (userId: string) => post<{ revoked_tokens: number }>(`/users/${enc(userId)}/logout`),
   rooms: (p: { search?: string; from?: number; limit?: number }) =>
     call<{ rooms: AdminRoom[] } & Page>(`${ADMIN}/rooms${query(p)}`),

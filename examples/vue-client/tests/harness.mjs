@@ -2,6 +2,7 @@
 // (eng.localhost and sales.localhost) that federate with each other, each serving
 // the built client. Everything runs from this checkout with SQLite in a temp dir.
 import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { mkdtempSync, mkdirSync, openSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -17,6 +18,50 @@ const port = (name, fallback) => Number(process.env[name] ?? fallback);
 export const OIDC_PORT = port("FCS_TEST_OIDC_PORT", 19000);
 export const ENG_PORT = port("FCS_TEST_ENG_PORT", 18008);
 export const SALES_PORT = port("FCS_TEST_SALES_PORT", 18009);
+export const LLM_PORT = port("FCS_TEST_LLM_PORT", 19010);
+export const LLM_BASE_URL = `http://127.0.0.1:${LLM_PORT}/v1`;
+
+/**
+ * A fake OpenAI-compatible server for agents on people's own providers: two
+ * models, and answers that say which model and key were used.
+ */
+export const fakeLlm = { requests: [] };
+let llmServer;
+
+function startFakeLlm() {
+  llmServer = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => (body += chunk));
+    req.on("end", () => {
+      const auth = req.headers.authorization ?? "";
+      const reply = (data) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(data));
+      };
+      if (req.method === "GET" && req.url === "/v1/models") {
+        fakeLlm.requests.push({ path: "models", auth });
+        return reply({ object: "list", data: [{ id: "fake-large" }, { id: "fake-small" }] });
+      }
+      if (req.method === "POST" && req.url === "/v1/chat/completions") {
+        const { model, messages } = JSON.parse(body);
+        fakeLlm.requests.push({ path: "chat", auth, model });
+        const last = [...messages].reverse().find((m) => m.role === "user");
+        const text = typeof last?.content === "string" ? last.content : JSON.stringify(last?.content ?? "");
+        return reply({
+          id: "chatcmpl-fake",
+          object: "chat.completion",
+          created: 0,
+          model,
+          choices: [{ index: 0, message: { role: "assistant", content: `${model} here. You asked: ${text.replace(/^.*?: /, "")}` }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 12, completion_tokens: 7, total_tokens: 19 },
+        });
+      }
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "not found" } }));
+    });
+  });
+  return new Promise((r) => llmServer.listen(LLM_PORT, "127.0.0.1", r));
+}
 
 const children = [];
 
@@ -69,6 +114,14 @@ function serverEnv(name, ownPort, peer, peerPort, data) {
     FCS_AUTH__PASSWORD_LOGIN: name === "eng" ? "true" : "false",
     FCS_AUTH__REGISTRATION: "open",
     DEMO_WEB_DIR: CLIENT_DIST,
+    // eng has the Writer agent, which runs on each person's own AI provider
+    // (here: the fake one).
+    ...(name === "eng"
+      ? {
+          FCS_AGENTS__CREDENTIALS_KEY: Buffer.alloc(32, 7).toString("base64"),
+          FCS_AGENTS__ALLOWED_BASE_URLS: JSON.stringify([LLM_BASE_URL]),
+        }
+      : {}),
   };
 }
 
@@ -76,6 +129,7 @@ export async function startServers() {
   mkdirSync(RESULTS, { recursive: true });
   const data = mkdtempSync(join(tmpdir(), "fcs-browser-"));
   for (const name of ["eng", "sales"]) mkdirSync(join(data, name));
+  await startFakeLlm();
   start("mock-gitlab", ["fcs", "mock-oidc", "--port", String(OIDC_PORT), "--issuer", `http://localhost:${OIDC_PORT}`], {}, RESULTS);
   start("eng", ["python", "examples/demo/server.py"], serverEnv("eng", ENG_PORT, "sales", SALES_PORT, join(data, "eng")), RESULTS);
   start("sales", ["python", "examples/demo/server.py"], serverEnv("sales", SALES_PORT, "eng", ENG_PORT, join(data, "sales")), RESULTS);
@@ -100,6 +154,7 @@ export async function stopServers() {
       ? Promise.resolve()
       : new Promise((r) => child.once("exit", r)),
   );
+  llmServer?.close();
   for (const child of children) signal(child, "SIGTERM");
   const timeout = new Promise((r) => setTimeout(r, 10000, "timeout"));
   if ((await Promise.race([Promise.all(exited), timeout])) === "timeout") {
