@@ -271,6 +271,11 @@ refuses it. Services without a `check_path` take the token unchecked.
 
 ### Writing tools
 
+The [guide to writing tools for company services](company-tools.md) covers
+this in depth (what to return, errors, approvals, testing, corporate
+networks), and [`examples/company_tools`](../examples/company_tools) has
+working GitLab, Jira and Confluence tools to copy.
+
 ```python
 from pydantic_ai import RunContext
 from fast_chat_server.agents import AgentContext, MatrixAgent

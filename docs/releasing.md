@@ -11,7 +11,7 @@ store or leak.
 | File | Contents |
 |---|---|
 | Wheel (`fast_chat_server-X.Y.Z-py3-none-any.whl`) | The `fast_chat_server` package: code, Alembic migrations, `py.typed`, the `fcs` command, and the built web client (`fast_chat_server/web/`) |
-| Source distribution (`fast_chat_server-X.Y.Z.tar.gz`) | `src/` (with the built web client), `tests/`, `docs/`, `README.md`, `LICENSE` and `pyproject.toml` |
+| Source distribution (`fast_chat_server-X.Y.Z.tar.gz`) | `src/` (with the built web client), `tests/`, `docs/`, `examples/company_tools/` (which the tests use), `README.md`, `LICENSE` and `pyproject.toml` |
 
 The web client is the example Vue client (`examples/vue-client`), built by the
 workflow with `npm run build:package` into `src/fast_chat_server/web/`, which is

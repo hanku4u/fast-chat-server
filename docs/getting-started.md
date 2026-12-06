@@ -17,7 +17,8 @@ any point:
 | [4. Invite your team](#4-invite-your-team) | Other people on your network can join | |
 | [5. Your first agent](#5-your-first-agent) | An AI assistant in the chat, on your account | An OpenAI key, or an Ollama server |
 | [6. Agents on everyone's own AI account](#6-agents-on-everyones-own-ai-account) | Each person pays for (or hosts) their own AI | |
-| [7. Keep it safe](#7-keep-it-safe) | Backups, and what never to lose | |
+| [7. Agents that use your company's tools](#7-agents-that-use-your-companys-tools) | An agent that works in GitLab, Jira and Confluence with each person's own access | Those services, self-hosted or cloud |
+| [8. Keep it safe](#8-keep-it-safe) | Backups, and what never to lose | |
 
 [Troubleshooting](#troubleshooting) at the end covers the problems people hit
 most.
@@ -45,6 +46,9 @@ most.
   the same way you talk to a person.
 - **LLM provider:** the service that runs the AI model, such as OpenAI, or a
   model server you run yourself, such as [Ollama](https://ollama.com).
+- **Personal access token:** a long password-like code a service (GitLab, Jira,
+  Confluence) gives you from your profile there, so programs can act as you.
+  Treat it like a password.
 
 ## 1. Prepare your computer
 
@@ -123,7 +127,7 @@ export FCS_SERVER_NAME=localhost
 # Sign in with a user name and password.
 export FCS_AUTH__PASSWORD_LOGIN=true
 
-# The server's identity key. Created on the first start; keep it safe (stage 7).
+# The server's identity key. Created on the first start; keep it safe (stage 8).
 export FCS_SIGNING_KEY_PATH=./signing.key
 ```
 
@@ -384,7 +388,7 @@ model servers people may use:
 
 ```bash
 # Encrypts the API keys people save. Make it once and never change or lose it:
-# with a different key, every saved key stops working (stage 7).
+# with a different key, every saved key stops working (stage 8).
 export FCS_AGENTS__CREDENTIALS_KEY=paste-the-line-here
 
 # Self-hosted model servers people may choose from, exactly as their clients
@@ -462,7 +466,129 @@ export FCS_AGENTS__CREDENTIALS=user
 Then an agent runs on the server's model only if it says so with
 `credentials="server"`, and needs a `model` line for that.
 
-## 7. Keep it safe
+## 7. Agents that use your company's tools
+
+> **Needs a release after 0.1.1.** Until it's out, install from GitHub (see the
+> [appendix](#appendix-install-from-github)).
+
+Agents get much more useful when they can look things up where your team
+works: "what merge requests am I reviewing?", "summarize OPS-7", "find the
+release runbook". In this stage you add an assistant that works in GitLab, Jira
+and Confluence **as the person who asks**:
+
+- Each person connects their own account once, by pasting a personal access
+  token in their profile. The server stores it encrypted and never shows it
+  again, even to admins.
+- The assistant can then see and do exactly what that person can, and nothing
+  more.
+- Before it changes anything (a comment, a new issue, a new page), it shows what
+  it will write and waits for that person to approve.
+
+You need the addresses of your GitLab, Jira and Confluence (any of them; leave
+out the ones you don't have), and an account on each to try it with.
+
+### Turn it on
+
+Connections use the same **credentials key** as stage 6, to encrypt the tokens
+people save. If you skipped stage 6, make one now with `openssl rand -base64 32`
+and add it to `env.sh` as `FCS_AGENTS__CREDENTIALS_KEY` (stage 6 shows how).
+
+Then list your services in `env.sh`, with your own addresses:
+
+```bash
+# Company services people can connect. Leave out the ones you don't have.
+export FCS_AGENTS__CONNECTIONS='[
+  {"id": "gitlab", "kind": "gitlab", "base_url": "https://gitlab.corp.example"},
+  {"id": "jira", "kind": "jira", "base_url": "https://jira.corp.example"},
+  {"id": "confluence", "kind": "confluence", "base_url": "https://confluence.corp.example"}
+]'
+```
+
+- `base_url` is the address you open in a browser, without anything after the
+  host name (unless the service lives under a path, such as
+  `https://wiki.corp.example/confluence`).
+- Keep the `id`s as they are: the tools below look for these names.
+- Mind the punctuation: the whole list is between `'[` and `]'`, entries are
+  separated by commas, and the last one has no comma after it.
+
+If your company uses its own certificates for internal sites, add
+`"ca_bundle": "/path/to/company-ca.pem"` to each entry, with the certificate
+file your IT department provides; see the
+[troubleshooting](#troubleshooting) table if connecting fails.
+
+### Add the tools and the assistant
+
+The tools are in an example file you copy into your project folder:
+
+```bash
+curl -O https://raw.githubusercontent.com/hanku4u/fast-chat-server/main/examples/company_tools/company_tools.py
+```
+
+Add the assistant to `app.py`, before the last line. Keep the services you
+listed above, and remove the others from the `toolsets` line:
+
+```python
+from company_tools import confluence_tools, gitlab_tools, jira_tools
+
+assistant = MatrixAgent(
+    localpart="assistant",
+    display_name="Assistant",
+    model="openai:gpt-5-mini",
+    instructions=(
+        "You help people with GitLab, Jira and Confluence. Your tools act as the "
+        "person who asks. Look things up before answering, keep answers short and "
+        "include links. Before changing anything, say exactly what you will write."
+    ),
+    toolsets=[gitlab_tools(), jira_tools(), confluence_tools()],
+    approval_by="requester",
+)
+matrix.agents.register(assistant)
+```
+
+- `toolsets` gives the assistant the tools for each service.
+- `approval_by="requester"` means only the person who asked can approve a
+  change, since it's made with their account.
+- Use the `model` line from stage 5 (or `credentials="user"` instead, as in
+  stage 6). Pick a capable model: small local models often call tools badly.
+
+Restart the server (`source env.sh` first).
+
+### Connect your accounts, as a user
+
+1. Create a personal access token on each service, in your profile there:
+   - **GitLab:** your avatar *> Edit profile > Access tokens* (*Preferences >
+     Access Tokens* on older versions). Choose the `read_api` scope to
+     let the assistant only read, or `api` to let it comment and open issues.
+   - **Jira:** your profile picture *> Profile > Personal Access Tokens*.
+   - **Confluence:** your profile picture *> Settings > Personal Access Tokens*.
+
+   Copy the token when it's shown: the service shows it only once.
+2. In the chat, open your profile (click your name at the bottom left), and find
+   **Connections**.
+3. Paste the token for each service and click **Connect**. The server checks it
+   with the service and shows *Connected as* your name there.
+
+Now message **Assistant**: "what merge requests are assigned to me?",
+"summarize OPS-7", "find our release runbook in Confluence". When it wants to
+change something, such as commenting on an issue, it shows exactly what it will
+send, and **Approve** and **Deny** buttons. Only you can approve it.
+
+If you ask about a service you haven't connected, the assistant answers with a
+**Connect** button instead. When a token expires, it asks you to connect again.
+
+Anything the assistant finds is posted in the chat, so everyone in the room
+sees it. Ask about private things in your direct chat with it.
+
+**Admins** see who connected which service (never the tokens) in **Server admin
+> Users**, and can remove a connection.
+
+### Your own tools
+
+`company_tools.py` is an example to change freely: add the tools your team
+needs, remove the ones it doesn't. [Writing tools for company
+services](company-tools.md) explains how, for whoever writes them.
+
+## 8. Keep it safe
 
 Everything the server knows is in the project folder:
 
@@ -476,7 +602,8 @@ Everything the server knows is in the project folder:
 - **Back up** the whole project folder regularly, with the server stopped
   (Ctrl+C) so the database is consistent.
 - **The credentials key** in `env.sh` can't be recovered from anywhere: with a
-  new one, everyone has to enter their API key again.
+  new one, everyone has to enter their API key and connect their services
+  again.
 - **`env.sh` holds secrets** (API keys, the credentials key). Don't email it,
   paste it in chat or put it in a shared folder. If you use git, add `env.sh`,
   `signing.key`, `fcs.db` and `media_store/` to `.gitignore`.
@@ -501,6 +628,10 @@ Everything the server knows is in the project folder:
 | *"Your saved settings can't be used any more"* | The credentials key changed, or the server was removed from the allowed list. Enter the key again and save. |
 | The model answers with an error, or nothing | It may be an embedding model (`embed` in the name), or a `cloud` model on an Ollama that isn't signed in. Pick another model. |
 | Ctrl+C takes a long time to stop the server | Add `--timeout-graceful-shutdown 5` to the `uvicorn` command. |
+| No *Connections* section in the profile | `FCS_AGENTS__CREDENTIALS_KEY` or `FCS_AGENTS__CONNECTIONS` isn't set: check `env.sh`, `source env.sh`, restart. An error when starting usually means a typo in the `FCS_AGENTS__CONNECTIONS` list. |
+| **Connect** says the service *refused the token* | The token was mistyped, has expired, or is for another service. Create a new one and paste it again. |
+| **Connect** says *Couldn't reach* the service | The chat server's machine can't open the service's address. Try `curl https://jira.corp.example` there. If it mentions `CERTIFICATE_VERIFY_FAILED`, add `ca_bundle` (stage 7); if the server uses a proxy, add the service's host to `NO_PROXY` in `env.sh`. |
+| The assistant says you don't have permission | Your account on that service can't do it (or a GitLab token with only `read_api` was asked to write). |
 
 ## Where to go next
 
@@ -511,6 +642,7 @@ Everything the server knows is in the project folder:
 | Connect with other departments' chat servers (federation) | [federation.md](federation.md) |
 | Store files in S3 or Ceph | [media.md](media.md) |
 | More about agents | [agents.md](agents.md) |
+| Write tools for your company's services | [company-tools.md](company-tools.md) |
 | The admin console and API | [admin.md](admin.md) |
 | Monitoring | [observability.md](observability.md) |
 

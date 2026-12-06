@@ -215,6 +215,7 @@ approval, rate limits and testing agents without a model.
 | Run on Postgres and Redis, several workers, in Docker | [configuration.md](configuration.md) |
 | Federate with other departments | [README: Federation](../README.md#federation-between-departments), [federation.md](federation.md) |
 | Build a frontend | [frontend-guide.md](frontend-guide.md), [`examples/vue-client`](../examples/vue-client) |
+| Agent tools for GitLab, Jira, Confluence | [company-tools.md](company-tools.md), [`examples/company_tools`](../examples/company_tools) |
 | Metrics, tracing and the admin API | [observability.md](observability.md), [admin.md](admin.md) |
 | Know what's missing | [ROADMAP.md](ROADMAP.md) |
 
