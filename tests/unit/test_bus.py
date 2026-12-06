@@ -74,3 +74,16 @@ async def test_cache_pop_is_atomic(bus: Bus) -> None:
     await bus.cache.set("expired", b"v", ttl_ms=1)
     await asyncio.sleep(0.02)
     assert await bus.cache.pop("expired") is None
+
+
+async def test_cache_add_is_atomic(bus: Bus) -> None:
+    """Leases: only one of many callers gets the key, until it expires."""
+    results = await asyncio.gather(*(bus.cache.add("lease", b"x", 100) for _ in range(10)))
+    assert results.count(True) == 1
+    assert await bus.cache.get("lease") == b"x"
+    await asyncio.sleep(0.15)
+    assert await bus.cache.add("lease", b"y", 100) is True
+    assert await bus.cache.get("lease") == b"y"
+    await bus.cache.set("kept", b"v")
+    assert await bus.cache.add("kept", b"other", 100) is False
+    assert await bus.cache.get("kept") == b"v"

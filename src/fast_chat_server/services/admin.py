@@ -18,6 +18,7 @@ from fast_chat_server.core.ids import UserID
 from fast_chat_server.errors import ErrCode, MatrixError
 from fast_chat_server.services import passwords
 from fast_chat_server.services.events import MAIN_STREAM, load_event_json
+from fast_chat_server.services.remote_media import DAY_MS, remote_key
 from fast_chat_server.services.util import LIKE_ESCAPE, contains_pattern, now_ms
 from fast_chat_server.storage.models import (
     AccessToken,
@@ -28,6 +29,7 @@ from fast_chat_server.storage.models import (
     Event,
     FederationDestination,
     Media,
+    RemoteMedia,
     Room,
     RoomAlias,
     User,
@@ -93,6 +95,11 @@ class AdminService:
             media_count, media_bytes = (
                 await session.execute(select(func.count(), func.coalesce(func.sum(Media.size), 0)))
             ).one()
+            remote_count, remote_bytes = (
+                await session.execute(
+                    select(func.count(), func.coalesce(func.sum(RemoteMedia.size), 0))
+                )
+            ).one()
             destinations = await count(select(func.count()).select_from(FederationDestination))
             failing = await count(
                 select(func.count())
@@ -113,7 +120,16 @@ class AdminService:
             "users": {"total": users, "active": active},
             "rooms": rooms,
             "events": events,
-            "media": {"count": int(media_count), "bytes": int(media_bytes)},
+            "media": {
+                "count": int(media_count),
+                "bytes": int(media_bytes),
+                "backend": settings.media.backend,
+                "remote": {
+                    "count": int(remote_count),
+                    "bytes": int(remote_bytes),
+                    "cache_days": settings.media.remote_cache_days,
+                },
+            },
         }
 
     async def audit_log(self, limit: int, offset: int, target: str | None) -> dict[str, Any]:
@@ -564,6 +580,106 @@ class AdminService:
             )
         await self.server.media.delete_file(media_id)
         return {"media_id": media_id, "deleted": True}
+
+    # --- other servers' media (copies kept here) --------------------------------------
+
+    @staticmethod
+    def _remote_json(row: RemoteMedia) -> dict[str, Any]:
+        return {
+            "origin": row.origin,
+            "media_id": row.media_id,
+            "mxc": f"mxc://{row.origin}/{row.media_id}",
+            "content_type": row.content_type,
+            "upload_name": row.upload_name,
+            "size": row.size,
+            "sha256": row.sha256,
+            "fetched_ts": row.fetched_ts,
+            "last_access_ts": row.last_access_ts,
+            "quarantined": row.quarantined,
+        }
+
+    async def list_remote_media(
+        self, limit: int, offset: int, origin: str | None, quarantined: bool | None
+    ) -> dict[str, Any]:
+        limit, offset = _page(limit, offset)
+        query = select(RemoteMedia).order_by(
+            RemoteMedia.last_access_ts.desc(), RemoteMedia.origin, RemoteMedia.media_id
+        )
+        if origin:
+            query = query.where(RemoteMedia.origin == origin)
+        if quarantined is not None:
+            query = query.where(RemoteMedia.quarantined.is_(quarantined))
+        async with self.server.db.read() as session:
+            rows = (await session.execute(query.offset(offset).limit(limit + 1))).scalars()
+            media = [self._remote_json(m) for m in rows]
+        return _paged(media, limit, offset, "media")
+
+    async def set_remote_quarantine(
+        self, admin: str, origin: str, media_id: str, quarantined: bool
+    ) -> dict[str, Any]:
+        """Quarantining works before anyone has fetched the media too: a placeholder
+        row then blocks it from ever being fetched."""
+        target = f"mxc://{origin}/{media_id}"
+        async with self.server.transaction() as session:
+            row = await session.get(RemoteMedia, (origin, media_id))
+            if row is None:
+                if not quarantined:
+                    raise MatrixError(404, ErrCode.NOT_FOUND, "Media not found")
+                now = now_ms()
+                row = RemoteMedia(
+                    origin=origin,
+                    media_id=media_id,
+                    content_type="application/octet-stream",
+                    upload_name=None,
+                    size=0,
+                    sha256="",
+                    fetched_ts=0,
+                    last_access_ts=now,
+                    quarantined=True,
+                )
+                session.add(row)
+            row.quarantined = quarantined
+            action = "quarantine_media" if quarantined else "unquarantine_media"
+            await self._audit(session, admin, action, target)
+            result = self._remote_json(row)
+        if not quarantined and row.fetched_ts == 0:
+            # A placeholder that was never fetched: nothing left to keep.
+            async with self.server.transaction() as session:
+                await session.execute(
+                    delete(RemoteMedia).where(
+                        RemoteMedia.origin == origin,
+                        RemoteMedia.media_id == media_id,
+                        RemoteMedia.fetched_ts == 0,
+                    )
+                )
+        return result
+
+    async def delete_remote_media(self, admin: str, origin: str, media_id: str) -> dict[str, Any]:
+        """Remove the copy. It is fetched again if someone asks for it; quarantine
+        it to block it."""
+        async with self.server.transaction() as session:
+            row = await session.get(RemoteMedia, (origin, media_id))
+            if row is None:
+                raise MatrixError(404, ErrCode.NOT_FOUND, "Media not found")
+            await session.delete(row)
+            await self._audit(
+                session, admin, "delete_media", f"mxc://{origin}/{media_id}", size=row.size
+            )
+        await self.server.media.store.delete(remote_key(origin, media_id))
+        return {"mxc": f"mxc://{origin}/{media_id}", "deleted": True}
+
+    async def purge_remote_media(self, admin: str, older_than_days: float) -> dict[str, Any]:
+        result = await self.server.media.remote.purge(int(older_than_days * DAY_MS))
+        async with self.server.transaction() as session:
+            await self._audit(
+                session,
+                admin,
+                "purge_remote_media",
+                "remote_media",
+                older_than_days=older_than_days,
+                **result,
+            )
+        return {"older_than_days": older_than_days, **result}
 
     # --- federation -------------------------------------------------------------------
 

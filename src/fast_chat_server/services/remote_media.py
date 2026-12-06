@@ -20,6 +20,7 @@ served from the copy.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import ipaddress
 import json
@@ -31,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import httpx
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 
 from fast_chat_server.core.ids import InvalidIdError, parse_server_name, random_string
@@ -43,12 +45,13 @@ from fast_chat_server.federation.multipart import (
     filename_of,
     read_media,
 )
-from fast_chat_server.media_store import StoredFile
+from fast_chat_server.media_store import MediaStore, StoredFile
 from fast_chat_server.services.util import now_ms
 from fast_chat_server.storage.models import RemoteMedia
 
 if TYPE_CHECKING:
     from fast_chat_server.app import MatrixServer
+    from fast_chat_server.storage import Database
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +61,12 @@ REMOTE_UPLOAD_WAIT_MS = 20_000
 TOUCH_INTERVAL_MS = 3600 * 1000
 MAX_ERROR_BODY = 64 * 1024
 MAX_REMEMBERED_FAILURES = 10_000
+# How often the expiry sweep runs (one worker at a time), and its batch size.
+SWEEP_INTERVAL_S = 3600
+SWEEP_FIRST_DELAY_S = 60
+SWEEP_LEASE_KEY = "media:remote_sweep"
+PURGE_BATCH = 500
+DAY_MS = 24 * 3600 * 1000
 
 
 def remote_key(origin: str, media_id: str) -> str:
@@ -87,6 +96,58 @@ def check_redirect(url: str) -> None:
         return  # a host name
     if not ip.is_global:
         raise ValueError("redirect is to a private address")
+
+
+async def purge_remote_copies(
+    db: Database, store: MediaStore, older_than_ms: int, *, batch: int = PURGE_BATCH
+) -> dict[str, int]:
+    """Remove copies of other servers' media not viewed for ``older_than_ms``.
+
+    Quarantined copies are kept: removing their row would lift the block. A copy
+    viewed while the purge runs may lose its file; its next request fetches it
+    again. Used by the background sweep, the admin API and ``fcs media``.
+    """
+    cutoff = now_ms() - older_than_ms
+    removed = removed_bytes = 0
+    while True:
+        async with db.read() as session:
+            rows = (
+                await session.execute(
+                    select(RemoteMedia.origin, RemoteMedia.media_id, RemoteMedia.size)
+                    .where(
+                        RemoteMedia.last_access_ts < cutoff,
+                        RemoteMedia.quarantined.is_(False),
+                    )
+                    .order_by(RemoteMedia.last_access_ts)
+                    .limit(batch)
+                )
+            ).all()
+        if not rows:
+            break
+        done = []
+        for origin, media_id, size in rows:
+            try:
+                await store.delete(remote_key(origin, media_id))
+            except Exception:
+                logger.exception("couldn't delete the copy of %s/%s", origin, media_id)
+                continue
+            done.append((origin, media_id, size))
+        async with db.write() as session:
+            for origin, media_id, _ in done:
+                await session.execute(
+                    delete(RemoteMedia).where(
+                        RemoteMedia.origin == origin,
+                        RemoteMedia.media_id == media_id,
+                        RemoteMedia.last_access_ts < cutoff,
+                    )
+                )
+        removed += len(done)
+        removed_bytes += sum(size for _, _, size in done)
+        if len(done) < len(rows) or len(rows) < batch:
+            break  # store errors (don't retry them in a loop), or the last batch
+    if removed:
+        logger.info("removed %d unused copies of remote media (%d bytes)", removed, removed_bytes)
+    return {"removed": removed, "bytes": removed_bytes}
 
 
 class _Download:
@@ -143,6 +204,46 @@ class RemoteMediaService:
         self.server = server
         self._inflight: dict[tuple[str, str], asyncio.Task[RemoteMedia]] = {}
         self._failures: dict[tuple[str, str], tuple[float, MatrixError]] = {}
+        self._sweeper: asyncio.Task[None] | None = None
+
+    # --- expiry ------------------------------------------------------------------------
+
+    async def start(self) -> None:
+        if self.server.settings.media.remote_cache_days > 0:
+            self._sweeper = asyncio.create_task(self._sweep_forever(), name="fcs-media-sweep")
+
+    async def stop(self) -> None:
+        task, self._sweeper = self._sweeper, None
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    async def _sweep_forever(self) -> None:
+        await asyncio.sleep(SWEEP_FIRST_DELAY_S)  # not during startup
+        while True:
+            try:
+                await self.sweep()
+            except Exception:
+                logger.exception("the remote media expiry sweep failed")
+            await asyncio.sleep(SWEEP_INTERVAL_S)
+
+    async def sweep(self) -> dict[str, int] | None:
+        """Expire unused copies, unless another worker did so within the interval."""
+        days = self.server.settings.media.remote_cache_days
+        if days <= 0:
+            return None
+        lease_ms = int(SWEEP_INTERVAL_S * 1000 * 0.9)
+        if not await self.server.bus.cache.add(SWEEP_LEASE_KEY, b"1", lease_ms):
+            return None
+        return await self.purge(int(days * DAY_MS))
+
+    async def purge(self, older_than_ms: int) -> dict[str, int]:
+        result = await purge_remote_copies(self.server.db, self.server.media.store, older_than_ms)
+        self._failures.clear()
+        return result
+
+    # --- serving ---------------------------------------------------------------------
 
     async def get(
         self, origin: str, media_id: str, *, allow_fetch: bool = True

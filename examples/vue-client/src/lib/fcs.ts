@@ -110,7 +110,12 @@ export interface AdminServer {
   users: { total: number; active: number };
   rooms: number;
   events: number;
-  media: { count: number; bytes: number };
+  media: {
+    count: number;
+    bytes: number;
+    backend: string;
+    remote: { count: number; bytes: number; cache_days: number };
+  };
 }
 
 export interface AdminUser {
@@ -157,6 +162,19 @@ export interface AdminMedia {
   size: number;
   user_id: string | null;
   created_ts: number;
+  quarantined: boolean;
+}
+
+/** A copy of another server's media kept on this server. */
+export interface AdminRemoteMedia {
+  origin: string;
+  media_id: string;
+  mxc: string;
+  content_type: string;
+  upload_name: string | null;
+  size: number;
+  fetched_ts: number;
+  last_access_ts: number;
   quarantined: boolean;
 }
 
@@ -216,6 +234,14 @@ export const admin = {
   quarantine: (mediaId: string, on: boolean) =>
     post(`/media/${enc(mediaId)}/${on ? "quarantine" : "unquarantine"}`),
   deleteMedia: (mediaId: string) => call(`${ADMIN}/media/${enc(mediaId)}`, { method: "DELETE" }),
+  remoteMedia: (p: { origin?: string; quarantined?: boolean; from?: number; limit?: number }) =>
+    call<{ media: AdminRemoteMedia[] } & Page>(`${ADMIN}/media/remote${query(p)}`),
+  quarantineRemote: (origin: string, mediaId: string, on: boolean) =>
+    post(`/media/remote/${enc(origin)}/${enc(mediaId)}/${on ? "quarantine" : "unquarantine"}`),
+  deleteRemote: (origin: string, mediaId: string) =>
+    call(`${ADMIN}/media/remote/${enc(origin)}/${enc(mediaId)}`, { method: "DELETE" }),
+  purgeRemote: (olderThanDays: number) =>
+    post<{ removed: number; bytes: number }>("/media/remote/purge", { older_than_days: olderThanDays }),
   destinations: () => call<{ mode: string; destinations: Destination[] }>(`${ADMIN}/federation/destinations`),
   retry: (destination: string) => post(`/federation/destinations/${enc(destination)}/retry`),
   audit: (p: { target?: string; from?: number; limit?: number }) =>

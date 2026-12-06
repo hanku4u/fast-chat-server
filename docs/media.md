@@ -249,6 +249,29 @@ the origin again.
 Downloads of remote media get the same `Content-Type`, `Content-Disposition`
 and `Content-Security-Policy` rules as local media.
 
+### Keeping and expiring copies
+
+Copies are kept until nobody has viewed them for `media.remote_cache_days`
+(default 30; `0` keeps them forever). Serving a copy refreshes its
+`last_access_ts` at most hourly.
+
+- **The sweep:** `RemoteMediaService` starts a task with the server (when
+  `remote_cache_days > 0`). It first runs a minute after startup, then hourly.
+  Each run takes a lease on the bus (`Cache.add`, set-if-absent with an expiry,
+  `SETNX` on Redis), so with several workers only one sweeps per hour.
+- **`purge_remote_copies(db, store, older_than_ms)`:** selects copies with
+  `last_access_ts` older than the cutoff that aren't quarantined, 500 at a time,
+  oldest first. It deletes each file, then the rows (only if still older than
+  the cutoff). If a file can't be deleted, its row stays and the run stops after
+  that batch, so a store error doesn't loop.
+- **Quarantined copies** are never removed: removing the row would let the media
+  be fetched again. Admins can quarantine media before anyone fetches it (a
+  placeholder row).
+- A copy removed while someone views it is fetched again on the next request.
+
+The admin API, the admin console (Media, "From other servers") and
+`fcs media purge-remote` use the same function. See [`admin.md`](admin.md).
+
 ## Settings (`MediaSettings` in `settings.py`)
 
 | Setting | Env variable | Default | Meaning |
@@ -263,6 +286,7 @@ and `Content-Security-Policy` rules as local media.
 | `remote_max_bytes` | `FCS_MEDIA__REMOTE_MAX_BYTES` | `None` (= `max_upload_bytes`) | Largest remote file to fetch |
 | `remote_timeout_seconds` | `FCS_MEDIA__REMOTE_TIMEOUT_SECONDS` | `60` | Limit for a whole remote fetch |
 | `remote_retry_seconds` | `FCS_MEDIA__REMOTE_RETRY_SECONDS` | `30` | How long a failed fetch is remembered before trying again (0: never remembered) |
+| `remote_cache_days` | `FCS_MEDIA__REMOTE_CACHE_DAYS` | `30` | Remove copies not viewed for this many days (0: keep forever) |
 
 ## Administration
 
