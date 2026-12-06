@@ -89,7 +89,7 @@ Counts and configuration summary.
 ```json
 {
   "server_name": "eng.corp.example",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "database": "postgresql",
   "bus": "redis",
   "federation": {"mode": "allowlist", "destinations": 3, "failing_destinations": 1},
