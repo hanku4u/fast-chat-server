@@ -18,8 +18,9 @@ from sqlalchemy import func, select
 from fast_chat_server.core.ids import random_string
 from fast_chat_server.errors import ErrCode, MatrixError
 from fast_chat_server.media_store import LocalStore, MediaStore, StoredFile
+from fast_chat_server.services.remote_media import RemoteMediaService
 from fast_chat_server.services.util import now_ms
-from fast_chat_server.storage.models import Media
+from fast_chat_server.storage.models import Media, RemoteMedia
 
 if TYPE_CHECKING:
     from fast_chat_server.app import MatrixServer
@@ -43,6 +44,7 @@ class MediaService:
     def __init__(self, server: MatrixServer) -> None:
         self.server = server
         self._store: MediaStore | None = None
+        self.remote = RemoteMediaService(server)
 
     @property
     def store(self) -> MediaStore:
@@ -138,9 +140,19 @@ class MediaService:
             )
         return int(total or 0)
 
-    async def get(self, server_name: str, media_id: str) -> tuple[Media, StoredFile]:
+    async def get(
+        self, server_name: str, media_id: str, *, allow_remote: bool = True
+    ) -> tuple[Media | RemoteMedia, StoredFile]:
+        """A file to serve: ours, or another server's (fetched over federation the
+        first time, unless ``allow_remote`` is false)."""
+        if not _MEDIA_ID.match(media_id):
+            raise MatrixError(404, ErrCode.NOT_FOUND, "Media not found")
         if server_name != self.server.settings.server_name:
-            raise MatrixError(404, ErrCode.NOT_FOUND, "Remote media is not supported")
+            return await self.remote.get(server_name, media_id, allow_fetch=allow_remote)
+        return await self.get_local(media_id)
+
+    async def get_local(self, media_id: str) -> tuple[Media, StoredFile]:
+        """One of this server's uploads (never another server's copy)."""
         if not _MEDIA_ID.match(media_id):
             raise MatrixError(404, ErrCode.NOT_FOUND, "Media not found")
         async with self.server.db.read() as session:

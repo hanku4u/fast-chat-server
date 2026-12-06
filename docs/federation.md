@@ -18,6 +18,8 @@ The intended deployment is one server per department (for example `eng.corp.exam
 | `federation/backfill.py` | `BackfillHandler`: fetches history from before a join |
 | `api/federation/server.py` | The `/_matrix/federation/...` endpoints |
 | `api/federation/version.py` | `GET /_matrix/federation/v1/version` |
+| `api/federation/media.py` | `GET /_matrix/federation/v1/media/download` and `/thumbnail` ([`media.md`](media.md#media-across-servers)) |
+| `federation/multipart.py` | The two-part `multipart/mixed` body of federation media responses |
 | `api/keys.py` | `GET /_matrix/key/v2/server` |
 
 Room event logic shared with the client API (persisting, state, auth rules, state resolution) lives in `services/events.py`, `services/state.py` and `core/`.
@@ -315,7 +317,7 @@ The admin API (`/_fcs/admin/v1`) has `GET /federation/destinations` (per destina
 - Only `m.typing` and `m.receipt` EDUs. No presence, to-device or device-list EDUs. Outgoing EDUs are in memory only.
 - Room versions 1 and 2 cannot be joined over federation.
 - Gaps in the middle of a timeline are not backfilled; backfilled events are checked against their auth events only.
-- Remote media is not proxied: `MediaService.get` (`services/media.py`) returns 404 ("Remote media needs federation (Phase 2)") for other servers' `mxc://` URIs.
+- Remote media is fetched only through `/_matrix/federation/v1/media/download` (spec v1.11) and the deprecated `/_matrix/media/v3/download` fallback; thumbnails are never requested from other servers (the original is fetched and kept). See [`media.md`](media.md#media-across-servers).
 - Typing and room locks are per process.
 
 ## Tests

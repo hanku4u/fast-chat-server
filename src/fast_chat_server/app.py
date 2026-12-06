@@ -45,6 +45,7 @@ from fast_chat_server.api.client import rooms as client_rooms
 from fast_chat_server.api.client import spaces as client_spaces
 from fast_chat_server.api.client import sync as client_sync
 from fast_chat_server.api.client import versions as client_versions
+from fast_chat_server.api.federation import media as federation_media
 from fast_chat_server.api.federation import server as federation_server
 from fast_chat_server.api.federation import version as federation_version
 from fast_chat_server.api.metrics import MetricsEndpoint
@@ -408,6 +409,7 @@ class MatrixServer:
         router = APIRouter()
         router.include_router(federation_version.router)
         router.include_router(federation_server.router)
+        router.include_router(federation_media.router)
         return router
 
     def _claim(self, mode: str) -> None:

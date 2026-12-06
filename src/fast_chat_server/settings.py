@@ -111,6 +111,19 @@ class MediaSettings(BaseModel):
     max_bytes_per_user: int | None = None
     # Spec v1.11 deprecates unauthenticated /_matrix/media/v3/download; off by default.
     allow_unauthenticated_download: bool = False
+    # Fetch other servers' media over federation when local users ask for it, and
+    # keep a copy. Only servers that federation settings allow are asked.
+    remote_fetch: bool = True
+    # Largest remote file to fetch (None: max_upload_bytes).
+    remote_max_bytes: int | None = Field(default=None, ge=1)
+    # Give up on a remote fetch after this long, start to finish.
+    remote_timeout_seconds: float = Field(default=60.0, gt=0)
+    # After a failed fetch, answer with the same error for this long before trying again.
+    remote_retry_seconds: float = Field(default=30.0, ge=0)
+
+    @property
+    def remote_limit(self) -> int:
+        return self.remote_max_bytes or self.max_upload_bytes
 
 
 class MetricsSettings(BaseModel):
