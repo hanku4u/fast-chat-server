@@ -134,6 +134,7 @@ Details: [`authentication.md`](authentication.md).
 | `remote_max_bytes` | `int \| None` | `None` | Largest remote file to fetch (`None`: `max_upload_bytes`); larger ones get `502 M_TOO_LARGE` |
 | `remote_timeout_seconds` | `float` | `60` | Limit for one remote fetch, start to finish |
 | `remote_retry_seconds` | `float` | `30` | After a failed fetch, return the same error for this long before asking the origin again |
+| `remote_cache_days` | `float` | `30` | Copies of other servers' media that nobody has viewed for this many days are removed (fetched again if needed). Checked hourly, by one worker at a time. `0` keeps them forever. Quarantined copies are never removed |
 
 ### `media.s3` (`S3Settings`)
 
@@ -292,6 +293,7 @@ variables as the server.
 | Command | What it does |
 |---|---|
 | `fcs media copy-from-local [--source DIR] [--overwrite]` | Copies every file from a local media directory (default `FCS_MEDIA__STORE_PATH`) into the configured store, keeping the same keys. Files the store already has are skipped unless `--overwrite`. The local files are left in place. Refuses to run while `media.backend` is `local` |
+| `fcs media purge-remote [--older-than-days N]` | Removes copies of other servers' media not viewed for N days (default `media.remote_cache_days`), as the hourly sweep does. Quarantined copies are kept |
 | `fcs media check [--limit N]` | Compares the `media` and `remote_media` rows with the files in the store and lists rows with no file (their downloads are 404) and files with no row. Exits 1 if any row has no file |
 
 Moving a server from local disk to S3:

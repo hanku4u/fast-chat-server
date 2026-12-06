@@ -29,6 +29,7 @@ class Cache(Protocol):
     async def set(self, key: str, value: bytes, ttl_ms: int | None = None) -> None: ...
     async def delete(self, key: str) -> None: ...
     async def pop(self, key: str) -> bytes | None: ...  # get and delete atomically
+    async def add(self, key: str, value: bytes, ttl_ms: int) -> bool: ...  # set if absent (SET NX PX): leases
 
 @dataclass
 class Bus:

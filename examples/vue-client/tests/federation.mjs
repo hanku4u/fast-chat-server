@@ -59,4 +59,13 @@ export async function federation(s, { eng, sales }) {
   await admin.getByRole("button", { name: "Federation", exact: true }).click();
   await admin.locator("tr", { hasText: "sales.localhost" }).getByText("ok").waitFor({ timeout: 15000 });
   await s.screenshot(admin, "12-admin-federation");
+
+  // eng keeps a copy of carol's image; the admin sees it under "From other servers".
+  await admin.getByRole("button", { name: "Media", exact: true }).click();
+  await admin.getByRole("tab", { name: "From other servers" }).click();
+  const copy = admin.locator("tr", { hasText: "sales-chart.png" });
+  await copy.getByText("sales.localhost", { exact: true }).waitFor({ timeout: 15000 });
+  await copy.getByRole("button", { name: "Quarantine" }).click();
+  await copy.getByText("quarantined", { exact: true }).waitFor();
+  await s.screenshot(admin, "13-admin-remote-media");
 }

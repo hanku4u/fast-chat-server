@@ -163,7 +163,35 @@ def _cmd_media(args: argparse.Namespace) -> int:
     settings = Settings()
     if args.media_command == "copy-from-local":
         return asyncio.run(_media_copy_from_local(settings, args))
+    if args.media_command == "purge-remote":
+        return asyncio.run(_media_purge_remote(settings, args))
     return asyncio.run(_media_check(settings, args))
+
+
+async def _media_purge_remote(settings: Any, args: argparse.Namespace) -> int:
+    from fast_chat_server.services.media import create_store
+    from fast_chat_server.services.remote_media import DAY_MS, purge_remote_copies
+    from fast_chat_server.storage import Database
+
+    days = (
+        settings.media.remote_cache_days if args.older_than_days is None else args.older_than_days
+    )
+    if days <= 0:
+        print("nothing to do: media.remote_cache_days is 0 (keep forever)", file=sys.stderr)
+        return 0
+    db = Database(settings.database_url)
+    store = create_store(settings.media)
+    await store.start()
+    try:
+        result = await purge_remote_copies(db, store, int(days * DAY_MS))
+    finally:
+        await store.close()
+        await db.close()
+    print(
+        f"removed {result['removed']} copies of other servers' media "
+        f"({result['bytes']} bytes) not viewed for {days:g} days"
+    )
+    return 0
 
 
 async def _media_copy_from_local(settings: Any, args: argparse.Namespace) -> int:
@@ -331,6 +359,15 @@ def main(argv: list[str] | None = None) -> int:
         "check", help="report media rows with no file, and files with no row"
     )
     check.add_argument("--limit", type=int, default=20, help="keys to list per problem")
+    purge = media_sub.add_parser(
+        "purge-remote",
+        help="remove copies of other servers' media that nobody has viewed for a while",
+    )
+    purge.add_argument(
+        "--older-than-days",
+        type=float,
+        help="default: FCS_MEDIA__REMOTE_CACHE_DAYS (30); quarantined copies are kept",
+    )
     media.set_defaults(func=_cmd_media)
 
     mock = sub.add_parser("mock-oidc", help="run a fake GitLab OIDC provider (development only)")

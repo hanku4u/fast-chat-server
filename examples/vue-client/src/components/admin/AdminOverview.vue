@@ -24,6 +24,7 @@ onMounted(load);
       <div class="card"><div class="n">{{ info.rooms }}</div><div class="muted">rooms</div></div>
       <div class="card"><div class="n">{{ info.events }}</div><div class="muted">events</div></div>
       <div class="card"><div class="n">{{ info.media.count }}</div><div class="muted">media files ({{ formatSize(info.media.bytes) }})</div></div>
+      <div class="card"><div class="n">{{ info.media.remote.count }}</div><div class="muted">copies from other servers ({{ formatSize(info.media.remote.bytes) }})</div></div>
       <div class="card">
         <div class="n">{{ info.federation.destinations }}</div>
         <div class="muted">federated servers</div>
@@ -37,6 +38,11 @@ onMounted(load);
         <tr><th>Database</th><td>{{ info.database }}</td></tr>
         <tr><th>Bus</th><td>{{ info.bus }}</td></tr>
         <tr><th>Federation</th><td>{{ info.federation.mode }}</td></tr>
+        <tr><th>Media storage</th><td>{{ info.media.backend === "s3" ? "S3" : "Local disk" }}</td></tr>
+        <tr>
+          <th>Other servers' media</th>
+          <td>{{ info.media.remote.cache_days ? `Copies not viewed for ${info.media.remote.cache_days} days are removed` : "Copies are kept forever" }}</td>
+        </tr>
       </tbody>
     </table>
     <button class="refresh" @click="load">Refresh</button>

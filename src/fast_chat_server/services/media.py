@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_MEDIA_ID = re.compile(r"^[A-Za-z0-9_-]{1,255}$")
+MEDIA_ID = re.compile(r"^[A-Za-z0-9_-]{1,255}$")
 
 
 def local_key(media_id: str) -> str:
@@ -59,8 +59,10 @@ class MediaService:
 
     async def start(self) -> None:
         await self.store.start()
+        await self.remote.start()
 
     async def stop(self) -> None:
+        await self.remote.stop()
         if self._store is not None:
             await self._store.close()
             self._store = None
@@ -72,7 +74,7 @@ class MediaService:
         return remote_key(server_name, media_id)
 
     async def delete_file(self, media_id: str) -> None:
-        if _MEDIA_ID.match(media_id):
+        if MEDIA_ID.match(media_id):
             await self.store.delete(local_key(media_id))
 
     async def upload(
@@ -156,7 +158,7 @@ class MediaService:
     ) -> tuple[Media | RemoteMedia, StoredFile]:
         """A file to serve: ours, or another server's (fetched over federation the
         first time, unless ``allow_remote`` is false)."""
-        if not _MEDIA_ID.match(media_id):
+        if not MEDIA_ID.match(media_id):
             raise MatrixError(404, ErrCode.NOT_FOUND, "Media not found")
         if server_name != self.server.settings.server_name:
             return await self.remote.get(server_name, media_id, allow_fetch=allow_remote)
@@ -164,7 +166,7 @@ class MediaService:
 
     async def get_local(self, media_id: str) -> tuple[Media, StoredFile]:
         """One of this server's uploads (never another server's copy)."""
-        if not _MEDIA_ID.match(media_id):
+        if not MEDIA_ID.match(media_id):
             raise MatrixError(404, ErrCode.NOT_FOUND, "Media not found")
         async with self.server.db.read() as session:
             row = await session.get(Media, media_id)

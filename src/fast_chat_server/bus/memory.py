@@ -63,6 +63,15 @@ class MemoryCache:
     async def delete(self, key: str) -> None:
         self._data.pop(key, None)
 
+    async def add(self, key: str, value: bytes, ttl_ms: int) -> bool:
+        # No await between the check and the set, so this is atomic.
+        item = self._data.get(key)
+        if item is not None and (item[1] is None or item[1] > time.monotonic()):
+            return False
+        self._data.pop(key, None)
+        await self.set(key, value, ttl_ms)
+        return True
+
     async def pop(self, key: str) -> bytes | None:
         # No await between the lookup and the removal, so this is atomic.
         item = self._data.pop(key, None)

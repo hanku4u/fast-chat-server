@@ -154,6 +154,10 @@ class MediaSettings(BaseModel):
     remote_timeout_seconds: float = Field(default=60.0, gt=0)
     # After a failed fetch, answer with the same error for this long before trying again.
     remote_retry_seconds: float = Field(default=30.0, ge=0)
+    # Copies of other servers' media that nobody has viewed for this many days are
+    # removed (they are fetched again if needed). 0: keep them forever.
+    # Quarantined copies are never removed, so they stay blocked.
+    remote_cache_days: float = Field(default=30.0, ge=0)
 
     @property
     def remote_limit(self) -> int:

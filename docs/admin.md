@@ -96,9 +96,17 @@ Counts and configuration summary.
   "users": {"total": 42, "active": 40},
   "rooms": 17,
   "events": 9123,
-  "media": {"count": 12, "bytes": 3456789}
+  "media": {
+    "count": 12,
+    "bytes": 3456789,
+    "backend": "local",
+    "remote": {"count": 4, "bytes": 812345, "cache_days": 30.0}
+  }
 }
 ```
+
+`media.remote` counts the copies of other servers' media kept here, and
+`cache_days` is `media.remote_cache_days`.
 
 `bus` is `"redis"` when `redis_url` is set, else `"memory"`.
 `failing_destinations` counts destinations with `failures > 0`.
@@ -299,9 +307,53 @@ return `404`. The file stays on disk. Unknown media: `404`.
 #### `DELETE /media/{media_id}`
 
 Deletes the `media` row and writes `delete_media` with `{"uploader", "size"}` in
-one transaction, then deletes the file from `media.store_path`. Response:
+one transaction, then deletes the file from the media store. Response:
 `{"media_id": ..., "deleted": true}`. Events that reference the `mxc://` URI are
 not changed.
+
+### Other servers' media (copies kept here)
+
+When local users open media from another server, this server fetches it once
+and keeps a copy ([`media.md`](media.md#media-across-servers)). These endpoints
+manage the copies. `{origin}` is the other server's name, `{media_id}` the ID
+from its `mxc://` URI. Using this server's own name is `400`.
+
+#### `GET /media/remote?limit=&from=&origin=&quarantined=`
+
+Copies, most recently viewed first. `origin` filters by server (exact match).
+Response: `{"media": [RemoteMedia, ...], "next_from"?: int}`:
+
+```json
+{"origin": "sales.corp.example", "media_id": "XyZ...", "mxc": "mxc://sales.corp.example/XyZ...",
+ "content_type": "image/png", "upload_name": "chart.png", "size": 3512, "sha256": "...",
+ "fetched_ts": 1767000000000, "last_access_ts": 1767100000000, "quarantined": false}
+```
+
+#### `POST /media/remote/{origin}/{media_id}/quarantine` and `/unquarantine`
+
+Quarantined copies return `404` to local users, are never fetched again and never
+expire. Quarantining media nobody has fetched yet adds a placeholder row
+(`fetched_ts` 0, size 0), so it is blocked before anyone opens it;
+unquarantining a placeholder removes it. Audit: `quarantine_media` /
+`unquarantine_media` with the `mxc://` URI as target. Returns the `RemoteMedia`.
+
+#### `DELETE /media/remote/{origin}/{media_id}`
+
+Removes the copy (row and file). It is fetched again the next time a local user
+opens it; quarantine it to block it instead. Audit: `delete_media` with
+`{"size"}`. Response: `{"mxc": ..., "deleted": true}`. Unknown copy: `404`.
+
+#### `POST /media/remote/purge`
+
+Body `{"older_than_days": number}` (optional; default `media.remote_cache_days`).
+Removes every copy not viewed for that long; quarantined copies are kept. Runs
+in batches of 500 before responding. Audit: `purge_remote_media` with target
+`remote_media` and `{"older_than_days", "removed", "bytes"}`. Response:
+`{"older_than_days": 30.0, "removed": 12, "bytes": 3456789}`. A negative or
+non-numeric value is `400`.
+
+The same expiry also runs on its own every hour (see `media.remote_cache_days`
+in [`configuration.md`](configuration.md)).
 
 ### Federation
 
@@ -345,6 +397,8 @@ change it records, and also logs it at INFO on the
 | `unblock_room` | room ID | `{}` |
 | `quarantine_media`, `unquarantine_media` | media ID | `{"uploader": user_id}` |
 | `delete_media` | media ID | `{"uploader": user_id, "size": int}` |
+| `quarantine_media`, `unquarantine_media`, `delete_media` (copies) | `mxc://origin/media_id` | `{}`, or `{"size": int}` for delete |
+| `purge_remote_media` | `remote_media` | `{"older_than_days", "removed", "bytes"}` |
 | `retry_destination` | server name | `{}` |
 
 The audit entry for deactivation and shutdown is written before the follow-up
@@ -414,8 +468,8 @@ In the Docker Compose stack there is no prefix: use
 ## Limitations
 
 - Admin status is managed only through GitLab groups and refreshed only at login.
-- No endpoints to create users, edit profiles, delete rooms or events, purge
-  history, redact, or manage remote media.
+- No endpoints to edit profiles, delete rooms or events, purge history, or
+  redact.
 - Shutdown only affects local users; the room keeps running on other servers.
 - Unblocking does not undo the rest of a shutdown.
 - Quarantine hides media from download but keeps the file; deleting removes the
@@ -435,6 +489,11 @@ In the Docker Compose stack there is no prefix: use
 | `test_users` | paging with `next_from`, search, details, self-deactivation refused, deactivation (rooms left, tokens dead, SSO login refused), `deactivated` filter, reactivation, admin logout with `revoked_tokens` |
 | `test_room_shutdown` | search, summary fields, details, shutdown removes members and aliases, unlists, blocks joins; unblock allows joins again |
 | `test_media_admin` | list by uploader, quarantine hides downloads, `quarantined` filter, unquarantine, delete removes the file |
+
+Copies of other servers' media: `tests/integration/test_federated_media.py`
+(`test_remote_media_admin`: listing, `/server` counts, quarantine before
+fetching, delete and fetch again, purge, validation, audit;
+`test_unused_copies_expire`, `test_viewing_a_copy_keeps_it`).
 | `test_audit_log` | entries newest first, `detail`, `target` filter |
 | `test_federation_destinations` | destination status, backoff after a partition, `failing_destinations`, manual retry delivers queued events |
 | `test_retry_after_restart` | retry works after a restart when the backoff exists only in the database |

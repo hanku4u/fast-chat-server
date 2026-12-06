@@ -234,3 +234,61 @@ def test_cli_copy_from_local_and_check(
 
     monkeypatch.setenv("FCS_MEDIA__BACKEND", "local")
     assert main(["media", "copy-from-local"]) == 1
+
+
+def test_cli_purge_remote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import asyncio
+
+    from fast_chat_server.cli import main
+    from fast_chat_server.services.remote_media import remote_key
+    from fast_chat_server.services.util import now_ms
+    from fast_chat_server.storage.models import RemoteMedia
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path}/cli.db"
+    media_dir = tmp_path / "media"
+    day = 24 * 3600 * 1000
+
+    async def setup() -> str:
+        async with TestHomeserver(database_url=db_url, media={"store_path": str(media_dir)}) as hs:
+            store = hs.server.media.store
+            async with hs.server.transaction() as session:
+                for media_id, age_days in (("oldcopy", 45), ("newcopy", 5)):
+                    staged = store.staging_dir / "f.tmp"
+                    staged.write_bytes(b"12345")
+                    await store.put(remote_key("other.example", media_id), staged)
+                    session.add(
+                        RemoteMedia(
+                            origin="other.example",
+                            media_id=media_id,
+                            content_type="text/plain",
+                            upload_name=None,
+                            size=5,
+                            sha256="",
+                            fetched_ts=now_ms(),
+                            last_access_ts=now_ms() - age_days * day,
+                            quarantined=False,
+                        )
+                    )
+            return hs.server_name
+
+    server_name = asyncio.run(setup())
+    monkeypatch.setenv("FCS_SERVER_NAME", server_name)
+    monkeypatch.setenv("FCS_DATABASE_URL", db_url)
+    monkeypatch.setenv("FCS_MEDIA__STORE_PATH", str(media_dir))
+
+    assert main(["media", "purge-remote"]) == 0  # the default: 30 days
+    assert "removed 1 copies of other servers' media (5 bytes) not viewed for 30 days" in (
+        capsys.readouterr().out
+    )
+    assert not (media_dir / "remote" / "other.example" / "ol" / "oldcopy").exists()
+    assert (media_dir / "remote" / "other.example" / "ne" / "newcopy").exists()
+
+    assert main(["media", "purge-remote", "--older-than-days", "1"]) == 0
+    assert "removed 1 copies" in capsys.readouterr().out
+    assert main(["media", "check"]) == 0
+
+    monkeypatch.setenv("FCS_MEDIA__REMOTE_CACHE_DAYS", "0")
+    assert main(["media", "purge-remote"]) == 0
+    assert "keep forever" in capsys.readouterr().err

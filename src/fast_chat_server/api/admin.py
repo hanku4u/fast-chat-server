@@ -13,8 +13,10 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Query
 
 from fast_chat_server.api.deps import Auth, Body, Server
+from fast_chat_server.core.ids import InvalidIdError, parse_server_name
 from fast_chat_server.errors import ErrCode, MatrixError
 from fast_chat_server.services.auth import Requester
+from fast_chat_server.services.media import MEDIA_ID
 
 router = APIRouter()
 
@@ -163,6 +165,64 @@ async def list_media(
     quarantined: bool | None = None,
 ) -> dict[str, Any]:
     return await server.admin.list_media(limit, from_, user_id, quarantined)
+
+
+@router.get("/media/remote")
+async def list_remote_media(
+    server: Server,
+    _admin: Admin,
+    limit: int = 100,
+    from_: Offset = 0,
+    origin: str | None = None,
+    quarantined: bool | None = None,
+) -> dict[str, Any]:
+    """Copies of other servers' media kept here, most recently viewed first."""
+    return await server.admin.list_remote_media(limit, from_, origin, quarantined)
+
+
+@router.post("/media/remote/purge")
+async def purge_remote_media(server: Server, admin: Admin, body: Body) -> dict[str, Any]:
+    """Remove copies not viewed for ``older_than_days`` (default:
+    ``media.remote_cache_days``). Quarantined copies are kept."""
+    days = body.get("older_than_days", server.settings.media.remote_cache_days)
+    if isinstance(days, bool) or not isinstance(days, int | float) or days < 0:
+        raise MatrixError(400, ErrCode.INVALID_PARAM, "older_than_days must be a number >= 0")
+    return await server.admin.purge_remote_media(admin.user_id, float(days))
+
+
+@router.post("/media/remote/{origin}/{media_id}/quarantine")
+async def quarantine_remote_media(
+    server: Server, admin: Admin, origin: str, media_id: str
+) -> dict[str, Any]:
+    _check_remote(server, origin, media_id)
+    return await server.admin.set_remote_quarantine(admin.user_id, origin, media_id, True)
+
+
+@router.post("/media/remote/{origin}/{media_id}/unquarantine")
+async def unquarantine_remote_media(
+    server: Server, admin: Admin, origin: str, media_id: str
+) -> dict[str, Any]:
+    _check_remote(server, origin, media_id)
+    return await server.admin.set_remote_quarantine(admin.user_id, origin, media_id, False)
+
+
+@router.delete("/media/remote/{origin}/{media_id}")
+async def delete_remote_media(
+    server: Server, admin: Admin, origin: str, media_id: str
+) -> dict[str, Any]:
+    _check_remote(server, origin, media_id)
+    return await server.admin.delete_remote_media(admin.user_id, origin, media_id)
+
+
+def _check_remote(server: Server, origin: str, media_id: str) -> None:
+    if origin == server.settings.server_name:
+        raise MatrixError(400, ErrCode.INVALID_PARAM, "That's this server: use /media/{mediaId}")
+    try:
+        parse_server_name(origin)
+    except (InvalidIdError, ValueError):
+        raise MatrixError(400, ErrCode.INVALID_PARAM, "Invalid server name") from None
+    if not MEDIA_ID.match(media_id):
+        raise MatrixError(400, ErrCode.INVALID_PARAM, "Invalid media ID")
 
 
 @router.post("/media/{media_id}/quarantine")

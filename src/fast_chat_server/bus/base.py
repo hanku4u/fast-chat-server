@@ -28,6 +28,12 @@ class Cache(Protocol):
         """Get and delete in one atomic step: for values that may be used once."""
         ...
 
+    async def add(self, key: str, value: bytes, ttl_ms: int) -> bool:
+        """Set ``key`` only if it has no value, atomically; True if it was set.
+
+        For "only one worker does this for a while" (a lease that expires)."""
+        ...
+
 
 @dataclass
 class Bus:
