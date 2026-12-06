@@ -119,6 +119,11 @@ async def reactivate_user(server: Server, admin: Admin, user_id: str) -> dict[st
     return await server.admin.reactivate_user(admin.user_id, user_id)
 
 
+@router.delete("/users/{user_id}/llm")
+async def remove_llm_provider(server: Server, admin: Admin, user_id: str) -> dict[str, Any]:
+    return await server.admin.remove_llm_provider(admin.user_id, user_id)
+
+
 @router.post("/users/{user_id}/logout")
 async def logout_user(server: Server, admin: Admin, user_id: str) -> dict[str, Any]:
     return await server.admin.logout_user(admin.user_id, user_id)

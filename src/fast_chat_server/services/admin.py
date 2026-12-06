@@ -34,6 +34,7 @@ from fast_chat_server.storage.models import (
     RoomAlias,
     User,
     UserExternalId,
+    UserLlmProvider,
 )
 from fast_chat_server.storage.streams import current_stream_position
 
@@ -106,6 +107,7 @@ class AdminService:
                 .select_from(FederationDestination)
                 .where(FederationDestination.failures > 0)
             )
+            providers = await self.server.llm.configured_count(session)
         settings = self.server.settings
         return {
             "server_name": settings.server_name,
@@ -129,6 +131,14 @@ class AdminService:
                     "bytes": int(remote_bytes),
                     "cache_days": settings.media.remote_cache_days,
                 },
+            },
+            "agents": {
+                "registered": len(self.server.agent_runtime.agents)
+                if self.server.agent_runtime is not None
+                else 0,
+                "credentials": settings.agents.credentials,
+                "own_providers_available": self.server.llm.available,
+                "users_with_provider": providers,
             },
         }
 
@@ -208,6 +218,7 @@ class AdminService:
                     select(UserExternalId).where(UserExternalId.user_id == user_id)
                 )
             ).scalars()
+            llm = await session.get(UserLlmProvider, user_id)
             memberships = await session.execute(
                 select(CurrentStateEvent.room_id, CurrentStateEvent.membership).where(
                     CurrentStateEvent.type == "m.room.member",
@@ -229,6 +240,8 @@ class AdminService:
                 "external_ids": [{"provider": e.provider, "subject": e.subject} for e in external],
                 "has_password": await passwords.stored_hash(session, user_id) is not None,
                 "rooms": {room_id: membership for room_id, membership in memberships},
+                # The LLM provider they set up for agents, without the key.
+                "llm_provider": self.server.llm.describe(llm, hint=False) if llm else None,
             }
 
     async def _leave_all(self, user_id: str, reason: str) -> list[str]:
@@ -263,6 +276,8 @@ class AdminService:
         async with self.server.transaction() as session:
             user = await self._local_user(session, user_id)
             user.is_deactivated = True
+            # Their API key goes too: nobody can use it any more.
+            await session.execute(delete(UserLlmProvider).where(UserLlmProvider.user_id == user_id))
             await self._audit(session, admin, "deactivate_user", user_id, leave_rooms=leave_rooms)
         await self.server.auth.logout_all(user_id)
         left = await self._leave_all(user_id, "Account deactivated") if leave_rooms else []
@@ -320,6 +335,18 @@ class AdminService:
             user.is_deactivated = False
             await self._audit(session, admin, "reactivate_user", user_id)
         return {"user_id": user_id, "deactivated": False}
+
+    async def remove_llm_provider(self, admin: str, user_id: str) -> dict[str, Any]:
+        """Remove the LLM provider (and API key) a user set up, e.g. after a leak."""
+        async with self.server.transaction() as session:
+            await self._local_user(session, user_id)
+            row = await session.get(UserLlmProvider, user_id)
+            if row is None:
+                raise MatrixError(404, ErrCode.NOT_FOUND, "This user has no LLM provider set up")
+            provider = row.provider
+            await session.delete(row)
+            await self._audit(session, admin, "remove_llm_provider", user_id, provider=provider)
+        return {"user_id": user_id, "removed": True}
 
     async def logout_user(self, admin: str, user_id: str) -> dict[str, Any]:
         async with self.server.transaction() as session:

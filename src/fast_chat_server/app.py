@@ -58,6 +58,7 @@ from fast_chat_server.services.admin import AdminService
 from fast_chat_server.services.auth import AuthService
 from fast_chat_server.services.ephemeral import TypingTracker, UserDataService
 from fast_chat_server.services.events import NEW_EVENTS_KEY, EventService
+from fast_chat_server.services.llm_providers import LlmProviderService
 from fast_chat_server.services.media import MediaService
 from fast_chat_server.services.notifier import StreamNotifier, wake_requested
 from fast_chat_server.services.rooms import RoomService
@@ -125,6 +126,7 @@ class MatrixServer:
         self.user_data = UserDataService(self)
         self.media = MediaService(self)
         self.admin = AdminService(self)
+        self.llm = LlmProviderService(self)
         self._startup_hooks: list[Callable[[MatrixServer], Awaitable[None]]] = []
         self._shutdown_hooks: list[Callable[[MatrixServer], Awaitable[None]]] = []
         self._extra_fcs_routers: list[APIRouter] = []
@@ -186,6 +188,12 @@ class MatrixServer:
         self._event_listeners.append(listener)
 
     @property
+    def agent_runtime(self) -> Any:
+        """The agent runtime if agents are used, else None (unlike ``agents``, this
+        never creates it)."""
+        return self._agents
+
+    @property
     def agents(self) -> Any:
         """The LLM agent runtime (needs ``fast-chat-server[agents]``).
 
@@ -222,6 +230,8 @@ class MatrixServer:
     async def startup(self) -> None:
         if self.started:
             return
+        if self.llm.available:
+            self.llm.check_key()  # a malformed agents.credentials_key fails here
         db = Database(self.settings.database_url, echo=self.settings.database_echo)
         try:
             if self.settings.auto_migrate:
@@ -270,6 +280,7 @@ class MatrixServer:
         await self.federation.stop()
         await self.typing.stop()
         await self.media.stop()
+        await self.llm.close()
         self.tracing.shutdown()
         if self._notifier is not None:
             await self._notifier.stop()

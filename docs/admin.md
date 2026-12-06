@@ -101,9 +101,19 @@ Counts and configuration summary.
     "bytes": 3456789,
     "backend": "local",
     "remote": {"count": 4, "bytes": 812345, "cache_days": 30.0}
+  },
+  "agents": {
+    "registered": 2,
+    "credentials": "user",
+    "own_providers_available": true,
+    "users_with_provider": 9
   }
 }
 ```
+
+`agents.credentials` is the `agents.credentials` setting (agents can override
+it), `own_providers_available` whether `agents.credentials_key` is set, and
+`users_with_provider` how many people set up their own LLM provider.
 
 `media.remote` counts the copies of other servers' media kept here, and
 `cache_days` is `media.remote_cache_days`.
@@ -157,6 +167,9 @@ A `User` plus:
 - `devices`: `[{device_id, display_name, last_seen_ts, last_seen_ip}]`
 - `external_ids`: `[{provider, subject}]` (for example `{"provider": "gitlab", "subject": "1002"}`)
 - `rooms`: `{room_id: membership}` for memberships `join`, `invite` and `knock`
+- `llm_provider`: the LLM provider they set up for agents, or `null`:
+  `{provider, model, base_url, has_api_key, updated_ts, usable}`. Never the key,
+  nor its last characters
 
 Only local users are found. An unparseable ID gives `400 M_INVALID_PARAM`; a
 remote or unknown user gives `404 M_NOT_FOUND`. The same applies to the other
@@ -168,8 +181,9 @@ Body (optional): `{"leave_rooms": true}` (default `true`; must be a boolean, els
 `400 M_INVALID_PARAM`). Steps:
 
 1. Refuses to deactivate the calling admin (`400 M_INVALID_PARAM`).
-2. In one transaction: sets `users.is_deactivated = true` and writes an audit
-   entry `deactivate_user` with `{"leave_rooms": ...}`.
+2. In one transaction: sets `users.is_deactivated = true`, removes the LLM
+   provider (and API key) they set up, if any, and writes an audit entry
+   `deactivate_user` with `{"leave_rooms": ...}`.
 3. `AuthService.logout_all`: deletes all access tokens, refresh tokens and
    devices of the user.
 4. If `leave_rooms`: for each room where the user is joined, invited or
@@ -200,6 +214,14 @@ sign in either way). Body: `password` (required), `logout_devices` (default
 Body: `{"admin": true}` or `{"admin": false}`. Grants or removes server admin
 rights; admins can't remove their own (`400`). Writes `set_admin` with
 `{"admin_user": ...}`. Response: `{"user_id": ..., "admin": ...}`.
+
+#### `DELETE /users/{user_id}/llm`
+
+Removes the LLM provider a user set up for agents, with its API key (for
+example after the key leaked). Agents that run on people's own providers stop
+answering them until they set one up again. Writes `remove_llm_provider` with
+`{"provider": ...}`. `404 M_NOT_FOUND` if they have none. Response:
+`{"user_id": ..., "removed": true}`.
 
 #### `POST /users/{user_id}/logout`
 
@@ -393,6 +415,7 @@ change it records, and also logs it at INFO on the
 | `deactivate_user` | user ID | `{"leave_rooms": bool}` |
 | `reactivate_user` | user ID | `{}` |
 | `logout_user` | user ID | `{"tokens": int}` |
+| `remove_llm_provider` | user ID | `{"provider": str}` |
 | `shutdown_room` | room ID | `{"reason": str, "removed_aliases": [...]}` |
 | `unblock_room` | room ID | `{}` |
 | `quarantine_media`, `unquarantine_media` | media ID | `{"uploader": user_id}` |
@@ -489,11 +512,15 @@ In the Docker Compose stack there is no prefix: use
 | `test_users` | paging with `next_from`, search, details, self-deactivation refused, deactivation (rooms left, tokens dead, SSO login refused), `deactivated` filter, reactivation, admin logout with `revoked_tokens` |
 | `test_room_shutdown` | search, summary fields, details, shutdown removes members and aliases, unlists, blocks joins; unblock allows joins again |
 | `test_media_admin` | list by uploader, quarantine hides downloads, `quarantined` filter, unquarantine, delete removes the file |
+| `test_audit_log` | entries newest first, `detail`, `target` filter |
+| `test_federation_destinations` | destination status, backoff after a partition, `failing_destinations`, manual retry delivers queued events |
+| `test_retry_after_restart` | retry works after a restart when the backoff exists only in the database |
 
 Copies of other servers' media: `tests/integration/test_federated_media.py`
 (`test_remote_media_admin`: listing, `/server` counts, quarantine before
 fetching, delete and fetch again, purge, validation, audit;
 `test_unused_copies_expire`, `test_viewing_a_copy_keeps_it`).
-| `test_audit_log` | entries newest first, `detail`, `target` filter |
-| `test_federation_destinations` | destination status, backoff after a partition, `failing_destinations`, manual retry delivers queued events |
-| `test_retry_after_restart` | retry works after a restart when the backoff exists only in the database |
+
+People's LLM providers: `tests/integration/test_agent_providers.py`
+(`test_admin_and_deactivation`: `/server` counts, user details without the
+key, removal, audit, removal on deactivation).

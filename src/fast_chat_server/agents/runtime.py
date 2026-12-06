@@ -5,6 +5,9 @@
 * Runs that stop on tools needing approval are stored in the database and resume
   when someone with enough power reacts ✅ (or ❌ to deny) to the approval message.
 * Every run is recorded in ``agent_runs`` with token usage.
+* Agents that run on people's own providers (``credentials="user"``) use the
+  provider of the person who asked; people who haven't set one up get a notice
+  (at most hourly per agent and room) instead of an answer.
 
 Agent jobs run in the process that persisted the triggering event. With several
 workers, per-room ordering holds per worker only (see the plan, Phase 4).
@@ -34,6 +37,7 @@ from fast_chat_server.core.ids import UserID
 from fast_chat_server.core.room_versions import get_room_version
 from fast_chat_server.errors import MatrixError
 from fast_chat_server.services.events import visible_event
+from fast_chat_server.services.llm_providers import LlmProvider
 from fast_chat_server.services.serialize import EventSerializer
 from fast_chat_server.services.util import now_ms
 from fast_chat_server.storage.models import AgentPendingApproval, AgentRun, Event, User
@@ -49,6 +53,8 @@ MAX_CONCURRENCY = 8
 # At startup, runs still "running" after this long were interrupted (a crash or a
 # kill) and are marked failed. Other workers' live runs are younger than this.
 STALE_RUN_MS = 30 * 60 * 1000
+# People without a provider are told so at most this often, per agent and room.
+NEEDS_PROVIDER_NOTICE_MS = 60 * 60 * 1000
 
 
 @dataclass
@@ -62,6 +68,8 @@ class _Job:
     approved: bool = False
     decided_by: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+    # The model this run uses (the agent's, or the requester's own).
+    model_name: str | None = None
 
 
 class AgentRuntime:
@@ -88,6 +96,8 @@ class AgentRuntime:
         user_id = f"@{agent.localpart}:{self.server.settings.server_name}"
         if user_id in self.agents:
             raise ValueError(f"agent {user_id} is already registered")
+        if self._running and self.uses_user_credentials(agent):
+            self._check_user_credentials()
         agent.user_id = user_id
         self.agents[user_id] = agent
         if self._running:
@@ -106,7 +116,21 @@ class AgentRuntime:
             if agent.avatar_url:
                 user.avatar_url = agent.avatar_url
 
+    def uses_user_credentials(self, agent: MatrixAgent[Any]) -> bool:
+        """Whether the agent runs on the provider of the person asking."""
+        return (agent.credentials or self.server.settings.agents.credentials) == "user"
+
+    def _check_user_credentials(self) -> None:
+        if not self.server.llm.available:
+            raise RuntimeError(
+                'an agent runs on people\'s own providers (credentials="user"): set '
+                "agents.credentials_key (FCS_AGENTS__CREDENTIALS_KEY, e.g. from "
+                "`openssl rand -base64 32`) so their API keys can be stored"
+            )
+
     async def _startup(self, _server: MatrixServer) -> None:
+        if any(self.uses_user_credentials(a) for a in self.agents.values()):
+            self._check_user_credentials()
         for agent in self.agents.values():
             await self._provision(agent)
         await self._fail_interrupted_runs()
@@ -382,7 +406,14 @@ class AgentRuntime:
         return None, None
 
     async def _start_run(
-        self, agent: MatrixAgent[Any], room_id: str, trigger_id: str, requester: str
+        self,
+        agent: MatrixAgent[Any],
+        room_id: str,
+        trigger_id: str,
+        requester: str,
+        *,
+        model: str | None,
+        paid_by: str,
     ) -> str:
         run_id = secrets.token_hex(8)
         async with self.server.transaction() as session:
@@ -394,7 +425,8 @@ class AgentRuntime:
                     trigger_event_id=trigger_id,
                     requester=requester,
                     status="running",
-                    model=agent.model_name,
+                    model=model,
+                    paid_by=paid_by,
                     created_ts=now_ms(),
                 )
             )
@@ -465,6 +497,50 @@ class AgentRuntime:
             f"{names.get(sender, sender)} ({sender}). Reply with the message text only."
         )
 
+    async def _provider_of(self, user_id: str) -> LlmProvider | None:
+        if UserID.parse(user_id).server_name != self.server.settings.server_name:
+            return None  # people on other servers set up providers there, not here
+        return await self.server.llm.load(user_id)
+
+    async def _ask_for_provider(
+        self,
+        agent: MatrixAgent[Any],
+        room_id: str,
+        user_id: str,
+        relation: dict[str, Any] | None,
+        names: dict[str, str],
+        *,
+        always: bool = False,
+    ) -> None:
+        """Tell someone the agent needs their own provider (at most hourly per room)."""
+        assert agent.user_id is not None
+        if not always and not await self.server.bus.cache.add(
+            f"agents:needs_provider:{agent.user_id}:{room_id}:{user_id}",
+            b"1",
+            NEEDS_PROVIDER_NOTICE_MS,
+        ):
+            return
+        if UserID.parse(user_id).server_name != self.server.settings.server_name:
+            body = (
+                f"{names.get(user_id, user_id)}: {agent.display_name} runs on each "
+                f"person's own AI provider, which only people on "
+                f"{self.server.settings.server_name} can set up."
+            )
+        else:
+            body = (
+                f"{names.get(user_id, user_id)}: {agent.display_name} runs on your own AI "
+                f"provider. Set one up in your settings (AI provider) to use it."
+            )
+        await self._send(
+            agent,
+            room_id,
+            body,
+            relation,
+            {"status": "needs_provider", "user": user_id},
+            notice=True,
+            extra={"m.mentions": {"user_ids": [user_id]}},
+        )
+
     async def _run(self, job: _Job) -> None:
         agent, room_id, event = job.agent, job.room_id, job.event
         assert agent.user_id is not None
@@ -472,7 +548,27 @@ class AgentRuntime:
         names = await self._names(room_id)
         joined = await RoomHandle(self.server, room_id, agent.user_id).members()
         relation, root = self._reply_relation(agent, event, len(joined))
-        run_id = await self._start_run(agent, room_id, str(event["event_id"]), sender)
+        provider: LlmProvider | None = None
+        if self.uses_user_credentials(agent):
+            provider = await self._provider_of(sender)
+            if provider is None:
+                # A reply where they asked, not a new thread they might not open.
+                notice_relation = (
+                    relation
+                    if thread_root(event) is not None
+                    else {"m.in_reply_to": {"event_id": event["event_id"]}}
+                )
+                await self._ask_for_provider(agent, room_id, sender, notice_relation, names)
+                return
+        job.model_name = provider.model if provider else agent.model_name
+        run_id = await self._start_run(
+            agent,
+            room_id,
+            str(event["event_id"]),
+            sender,
+            model=job.model_name,
+            paid_by="user" if provider else "server",
+        )
         started = time.monotonic()
         await self.server.typing.set_typing(room_id, agent.user_id, True, 60_000)
         try:
@@ -509,6 +605,7 @@ class AgentRuntime:
             result: Any = await agent.agent.run(
                 prompt,
                 message_history=history,
+                model=self.server.llm.build_model(provider) if provider else None,
                 deps=ctx,
                 output_type=[str, DeferredToolRequests],
                 instructions=self._run_instructions(agent, room_name, sender, names),
@@ -530,6 +627,7 @@ class AgentRuntime:
                 relation,
                 {"run_id": run_id, "status": "error"},
                 notice=True,
+                model=job.model_name,
             )
         finally:
             await self.server.typing.set_typing(room_id, agent.user_id, False, 0)
@@ -567,6 +665,19 @@ class AgentRuntime:
                 else job.event
             )
         run_id = pending.run_id
+        provider: LlmProvider | None = None
+        job.model_name = agent.model_name
+        if self.uses_user_credentials(agent):
+            # Still on the requester's provider, whoever approved.
+            provider = await self._provider_of(pending.requester)
+            if provider is None:
+                await self._finish_run(run_id, "error", error="no provider")
+                names = await self._names(job.room_id)
+                await self._ask_for_provider(
+                    agent, job.room_id, pending.requester, relation, names, always=True
+                )
+                return
+            job.model_name = provider.model
         started = time.monotonic()
         await self.server.typing.set_typing(job.room_id, agent.user_id, True, 60_000)
         try:
@@ -578,6 +689,7 @@ class AgentRuntime:
             result: Any = await agent.agent.run(
                 message_history=history,
                 deferred_tool_results=results,
+                model=self.server.llm.build_model(provider) if provider else None,
                 deps=ctx,
                 output_type=[str, DeferredToolRequests],
                 # The same per-run instructions as the first part of the run.
@@ -611,6 +723,7 @@ class AgentRuntime:
                 relation,
                 {"run_id": run_id, "status": "error"},
                 notice=True,
+                model=job.model_name,
             )
         finally:
             await self.server.typing.set_typing(job.room_id, agent.user_id, False, 0)
@@ -671,6 +784,7 @@ class AgentRuntime:
                 {"run_id": run_id, "status": "awaiting_approval"},
                 notice=True,
                 extra={"fcs.agent.approval_request": approval_info},
+                model=job.model_name,
             )
             if not event_id:
                 # Nobody could approve a request they can't see.
@@ -702,7 +816,14 @@ class AgentRuntime:
             await self._finish_run(run_id, "awaiting_approval", result.usage, started=started)
             return
         text = str(output).strip() or "(no answer)"
-        await self._send(agent, job.room_id, text, relation, {"run_id": run_id, "status": "done"})
+        await self._send(
+            agent,
+            job.room_id,
+            text,
+            relation,
+            {"run_id": run_id, "status": "done"},
+            model=job.model_name,
+        )
         await self._finish_run(run_id, "done", result.usage, started=started)
 
     async def _send(
@@ -715,12 +836,13 @@ class AgentRuntime:
         *,
         notice: bool = False,
         extra: dict[str, Any] | None = None,
+        model: str | None = None,
     ) -> str:
         assert agent.user_id is not None
         content: dict[str, Any] = {
             "msgtype": "m.notice" if notice else "m.text",
             "body": body,
-            "fcs.agent": {"agent": agent.user_id, "model": agent.model_name, **status},
+            "fcs.agent": {"agent": agent.user_id, "model": model, **status},
             **(extra or {}),
         }
         if relation:

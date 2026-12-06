@@ -15,6 +15,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    LargeBinary,
     MetaData,
     String,
     Text,
@@ -353,9 +354,33 @@ class AgentRun(Base):
     tool_calls: Mapped[int] = mapped_column(Integer, default=0)
     # Time spent running, excluding any wait for a human's approval.
     active_ms: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    # Whose provider and key ran it: "server" (the agent's own model) or "user"
+    # (the requester's, from user_llm_providers).
+    paid_by: Mapped[str] = mapped_column(String(16), default="server", server_default="server")
     error: Mapped[str | None] = mapped_column(Text)
     created_ts: Mapped[int] = mapped_column(BigInteger)
     finished_ts: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class UserLlmProvider(Base):
+    """The LLM provider a person set up for agents to use when they ask them
+    (``agents.credentials = "user"``). The API key is encrypted with
+    ``agents.credentials_key``, bound to the user ID."""
+
+    __tablename__ = "user_llm_providers"
+
+    user_id: Mapped[str] = mapped_column(ID, ForeignKey("users.user_id"), primary_key=True)
+    # "openai" | "openai_compatible"
+    provider: Mapped[str] = mapped_column(String(32))
+    model: Mapped[str] = mapped_column(String(255))
+    # None for "openai" (https://api.openai.com/v1).
+    base_url: Mapped[str | None] = mapped_column(Text)
+    # nonce + XChaCha20-Poly1305 ciphertext; None: the server needs no key.
+    api_key_encrypted: Mapped[bytes | None] = mapped_column(LargeBinary)
+    # The key's last four characters, to show which key is saved.
+    api_key_hint: Mapped[str | None] = mapped_column(String(8))
+    created_ts: Mapped[int] = mapped_column(BigInteger)
+    updated_ts: Mapped[int] = mapped_column(BigInteger)
 
 
 class AgentPendingApproval(Base):

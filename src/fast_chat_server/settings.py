@@ -8,6 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Literal
 
+import httpx
 from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -170,6 +171,47 @@ class MediaSettings(BaseModel):
         return self
 
 
+class AgentSettings(BaseModel):
+    """LLM agents: whose model and API key they use."""
+
+    # "server": each agent uses the model it was registered with (the operator's
+    # key and bill). "user": agents run on the provider each person sets up in
+    # their settings, and don't answer people who haven't. An agent can override
+    # this with MatrixAgent(credentials=...).
+    credentials: Literal["server", "user"] = "server"
+    # Encrypts the API keys people save: 32 random bytes, base64-encoded
+    # (`openssl rand -base64 32`), or a file holding them. Changing it makes the
+    # saved keys unreadable: people then have to enter them again.
+    credentials_key: SecretStr | None = None
+    credentials_key_file: Path | None = None
+    # Offer OpenAI itself (https://api.openai.com/v1).
+    openai: bool = True
+    # OpenAI-compatible servers people may choose (Ollama, vLLM, LiteLLM...), as
+    # base URLs such as "http://ollama.internal:11434/v1". They may be on private
+    # networks: an admin listed them.
+    allowed_base_urls: list[str] = Field(default_factory=list)
+    # Also let people enter any other https base URL, as long as its host resolves
+    # to public addresses only.
+    allow_public_base_urls: bool = False
+    # How long to wait for the provider when a person tests their settings.
+    test_timeout_seconds: float = Field(default=15.0, gt=0)
+
+    @field_validator("allowed_base_urls")
+    @classmethod
+    def _valid_base_urls(cls, urls: list[str]) -> list[str]:
+        out = []
+        for url in urls:
+            parsed = httpx.URL(url)
+            if parsed.scheme not in ("http", "https") or not parsed.host:
+                raise ValueError(f"agents.allowed_base_urls: {url!r} is not an http(s) URL")
+            out.append(url.rstrip("/"))
+        return out
+
+    @property
+    def has_credentials_key(self) -> bool:
+        return self.credentials_key is not None or self.credentials_key_file is not None
+
+
 class MetricsSettings(BaseModel):
     """Prometheus metrics (needs ``fast-chat-server[metrics]``)."""
 
@@ -227,6 +269,7 @@ class Settings(BaseSettings):
     media: MediaSettings = Field(default_factory=MediaSettings)
     metrics: MetricsSettings = Field(default_factory=MetricsSettings)
     tracing: TracingSettings = Field(default_factory=TracingSettings)
+    agents: AgentSettings = Field(default_factory=AgentSettings)
 
     spec_versions: list[str] = Field(default_factory=lambda: list(DEFAULT_SPEC_VERSIONS))
     enable_docs: bool = False
@@ -267,6 +310,16 @@ class Settings(BaseSettings):
         if self.default_room_version not in CREATABLE_ROOM_VERSIONS:
             raise ValueError(
                 f"default_room_version must be one of {sorted(CREATABLE_ROOM_VERSIONS)}"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _user_credentials_need_key(self) -> Settings:
+        if self.agents.credentials == "user" and not self.agents.has_credentials_key:
+            raise ValueError(
+                "agents.credentials is user: set agents.credentials_key "
+                "(FCS_AGENTS__CREDENTIALS_KEY, e.g. from `openssl rand -base64 32`) "
+                "or agents.credentials_key_file"
             )
         return self
 

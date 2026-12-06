@@ -199,8 +199,11 @@ class TestHomeserver:
         agents: list[Any] | None = None,
         server_name: str = SERVER_NAME,
         network: FederationNetwork | None = None,
+        agent_settings: dict[str, Any] | None = None,
         **settings: Any,
     ) -> None:
+        """``settings`` override the test defaults; ``agent_settings`` are the
+        ``agents`` settings (that keyword is the list of agents to register)."""
         self.server_name = server_name
         self.oidc_app = (
             network.oidc_app if network is not None else create_mock_oidc_app(ISSUER, users=users)
@@ -223,6 +226,8 @@ class TestHomeserver:
             },
             "media": {"store_path": tempfile.mkdtemp(prefix="fcs-media-")},
         }
+        if agent_settings is not None:
+            settings = {**settings, "agents": agent_settings}
         base = _deep_merge(base, settings)
         self.settings = Settings(**base)
         transport: httpx.AsyncBaseTransport = (
