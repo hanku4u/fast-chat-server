@@ -38,19 +38,35 @@ export function notify(text: string, error = false): void {
   toastTimer = window.setTimeout(() => (toast.value = null), error ? 6000 : 3000);
 }
 
+/** While someone edits a document: asks whether to leave it (false: stay). */
+export const leaveEditing = shallowRef<(() => boolean) | null>(null);
+
 export function openRoom(roomId: string | null): void {
+  if (roomId !== currentRoomId.value && leaveEditing.value && !leaveEditing.value()) return;
   currentRoomId.value = roomId;
   if (roomId) localStorage.setItem("fcs.room", roomId);
   view.value = "chat";
   if (panel.value === "thread" || panel.value === "artifact") panel.value = "none";
 }
 
+/** The artifact panel's width in pixels, set by dragging its edge (null: about
+ * half the room). Remembered in this browser. */
+const savedWidth = Number(localStorage.getItem("fcs.artifactWidth"));
+export const artifactWidth = ref<number | null>(savedWidth > 0 ? savedWidth : null);
+export function setArtifactWidth(width: number | null): void {
+  artifactWidth.value = width === null ? null : Math.round(width);
+  if (width === null) localStorage.removeItem("fcs.artifactWidth");
+  else localStorage.setItem("fcs.artifactWidth", String(Math.round(width)));
+}
+
 export function openArtifact(id: string, version: number | null = null): void {
+  if (artifactView.value?.id !== id && leaveEditing.value && !leaveEditing.value()) return;
   artifactView.value = { id, version };
   panel.value = "artifact";
 }
 
 export function openThread(rootId: string): void {
+  if (panel.value === "artifact" && leaveEditing.value && !leaveEditing.value()) return;
   threadRootId.value = rootId;
   panel.value = "thread";
 }

@@ -225,7 +225,9 @@ Later, if asked for: Atlassian Cloud specifics, OAuth "Connect" buttons.
 versions, and work from the latest one, a person's edit included
 (`MatrixAgent(artifacts=True)`, `ctx.deps.send_artifact(...)`; step 3). The web
 client shows them as cards that open in a panel beside the chat: rendered
-Markdown, CSV tables, plain text, versions and a download (step 4).
+Markdown, CSV tables, plain text, versions and a download (step 4). People
+edit them one at a time and save new versions, warned when one was saved
+meanwhile; agents don't update a document someone is editing (step 5).
 
 **Done looks like:** agents create documents (markdown, plain text, CSV) that
 open in a panel beside the chat, rendered (markdown, tables, code) and
@@ -245,7 +247,10 @@ Plan, one PR each against main:
 3. ~~Artifacts on the server: the event format, versions,
    `room.send_artifact(...)`, the latest version in the agent's context.~~ Done.
 4. ~~The artifact panel: split view, rendering, CSV tables, download.~~ Done.
-5. Editing: edit, save as a new version, a warning when it changed meanwhile.
+5. ~~Editing: edit, save as a new version, a warning when it changed meanwhile.~~ Done.
+
+Later, if asked for: editing CSV as a table, comparing versions, documents
+listed in the room header, and editing sessions the server enforces.
 
 ### Push notifications
 
