@@ -30,7 +30,7 @@ please fix the page.
 | [client-api.md](client-api.md) | `api/client/`, `services/rooms.py`, `sync.py`, `ephemeral.py`: the Client-Server API |
 | [media.md](media.md) | `services/media.py`, `services/remote_media.py`, `media_store/`, `api/media.py`: uploads and downloads, local and S3 storage, media from other servers |
 | [federation.md](federation.md) | `federation/`, `api/federation/`, `api/keys.py`: the Server-Server API |
-| [agents.md](agents.md) | `agents/`, `services/llm_providers.py`: Pydantic AI agents as Matrix users, on the server's model or each person's own provider |
+| [agents.md](agents.md) | `agents/`, `services/llm_providers.py`, `services/connections.py`: Pydantic AI agents as Matrix users, on the server's model or each person's own provider, acting with people's own access to company services |
 | [admin.md](admin.md) | `services/admin.py`, `api/admin.py`: the admin API |
 | [observability.md](observability.md) | `observability.py`, `api/metrics.py`: Prometheus metrics and OpenTelemetry tracing |
 | [testing.md](testing.md) | `testing/`, `tests/`: the harness, mock GitLab, backends, CI |

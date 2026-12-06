@@ -383,6 +383,30 @@ class UserLlmProvider(Base):
     updated_ts: Mapped[int] = mapped_column(BigInteger)
 
 
+class UserConnection(Base):
+    """A person's token for a company service (``agents.connections``), which agent
+    tools use to act with their access. Encrypted with ``agents.credentials_key``,
+    bound to the user ID and the service."""
+
+    __tablename__ = "user_connections"
+
+    user_id: Mapped[str] = mapped_column(ID, ForeignKey("users.user_id"), primary_key=True)
+    # The service's id in agents.connections.
+    service_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    # For services that use basic auth: the user name sent with the token.
+    username: Mapped[str | None] = mapped_column(String(255))
+    # nonce + XChaCha20-Poly1305 ciphertext.
+    token_encrypted: Mapped[bytes] = mapped_column(LargeBinary)
+    # The token's last four characters, to show which token is saved.
+    token_hint: Mapped[str | None] = mapped_column(String(8))
+    # Who the service says the token belongs to ("Connected as ...").
+    account_name: Mapped[str | None] = mapped_column(String(255))
+    # "ok", or "refused" once the service answered 401 to it: reconnect needed.
+    status: Mapped[str] = mapped_column(String(16), default="ok")
+    created_ts: Mapped[int] = mapped_column(BigInteger)
+    updated_ts: Mapped[int] = mapped_column(BigInteger)
+
+
 class AgentPendingApproval(Base):
     """A run paused on tools that need a human's approval. Survives restarts."""
 

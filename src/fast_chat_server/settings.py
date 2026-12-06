@@ -171,6 +171,73 @@ class MediaSettings(BaseModel):
         return self
 
 
+# Defaults for the kinds of services people connect to. Any field set in the
+# service's own settings wins.
+CONNECTION_PRESETS: dict[str, dict[str, str]] = {
+    "gitlab": {"name": "GitLab", "auth": "bearer", "check_path": "/api/v4/user"},
+    "jira": {"name": "Jira", "auth": "bearer", "check_path": "/rest/api/2/myself"},
+    "confluence": {
+        "name": "Confluence",
+        "auth": "bearer",
+        "check_path": "/rest/api/user/current",
+    },
+}
+
+
+class ConnectionServiceSettings(BaseModel):
+    """A company service people connect their own accounts to, so agent tools can
+    act with their access (``ctx.deps.connection(id)``)."""
+
+    # What tools and agents call it: MatrixAgent(connections=["jira"]).
+    id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,31}$")
+    # "gitlab", "jira" or "confluence" fill in the fields below; "custom" sets them.
+    kind: Literal["gitlab", "jira", "confluence", "custom"] = "custom"
+    # Shown to people ("Connect Jira"). Default: the kind's name, or the id.
+    name: str | None = None
+    # Where the service is, e.g. "https://jira.corp.example". Requests go to paths
+    # under it. It may be on a private network: an admin chose it.
+    base_url: str
+    # How the token is sent: "bearer" (Authorization: Bearer <token>), "header"
+    # (<header>: <token>), or "basic" (a user name and the token as password;
+    # people then enter both).
+    auth: Literal["bearer", "header", "basic"] | None = None
+    header: str | None = None
+    # A path that answers 200 for a valid token, with the account's details if
+    # possible ("Connected as ..."). None: tokens are saved without a check.
+    check_path: str | None = None
+    # Where people create a token, shown next to the form.
+    token_url: str | None = None
+    # A CA bundle (PEM) for services whose certificates come from an internal CA.
+    ca_bundle: Path | None = None
+
+    @field_validator("base_url")
+    @classmethod
+    def _valid_base_url(cls, url: str) -> str:
+        parsed = httpx.URL(url)
+        if parsed.scheme not in ("http", "https") or not parsed.host:
+            raise ValueError(f"{url!r} is not an http(s) URL")
+        if parsed.query or parsed.fragment or parsed.userinfo:
+            raise ValueError(f"{url!r} can't have a query, fragment or user name")
+        return url.rstrip("/")
+
+    @model_validator(mode="after")
+    def _apply_preset(self) -> ConnectionServiceSettings:
+        preset = CONNECTION_PRESETS.get(self.kind, {})
+        if self.name is None:
+            self.name = preset.get("name", self.id)
+        if self.auth is None:
+            self.auth = preset.get("auth", "bearer")  # type: ignore[assignment]
+        if self.check_path is None:
+            self.check_path = preset.get("check_path")
+        if self.check_path is not None and not self.check_path.startswith("/"):
+            raise ValueError(f"connection {self.id}: check_path must start with /")
+        if self.auth == "header" and not self.header:
+            raise ValueError(f'connection {self.id}: auth "header" needs the header\'s name')
+        if self.ca_bundle is not None and not self.ca_bundle.is_file():
+            raise ValueError(f"connection {self.id}: no CA bundle at {self.ca_bundle}")
+        return self
+
+
 class AgentSettings(BaseModel):
     """LLM agents: whose model and API key they use."""
 
@@ -193,8 +260,14 @@ class AgentSettings(BaseModel):
     # Also let people enter any other https base URL, as long as its host resolves
     # to public addresses only.
     allow_public_base_urls: bool = False
-    # How long to wait for the provider when a person tests their settings.
+    # How long to wait for the provider when a person tests their settings, and
+    # for a service when a person connects it.
     test_timeout_seconds: float = Field(default=15.0, gt=0)
+    # Company services people connect their own accounts to, for agent tools (see
+    # ConnectionServiceSettings). Their tokens are encrypted with credentials_key.
+    connections: list[ConnectionServiceSettings] = Field(default_factory=list)
+    # How long agent tools wait for a connected service.
+    connection_timeout_seconds: float = Field(default=30.0, gt=0)
 
     @field_validator("allowed_base_urls")
     @classmethod
@@ -206,6 +279,26 @@ class AgentSettings(BaseModel):
                 raise ValueError(f"agents.allowed_base_urls: {url!r} is not an http(s) URL")
             out.append(url.rstrip("/"))
         return out
+
+    @field_validator("connections")
+    @classmethod
+    def _unique_connections(
+        cls, services: list[ConnectionServiceSettings]
+    ) -> list[ConnectionServiceSettings]:
+        ids = [s.id for s in services]
+        duplicates = sorted({i for i in ids if ids.count(i) > 1})
+        if duplicates:
+            raise ValueError(f"agents.connections: duplicate ids {', '.join(duplicates)}")
+        return services
+
+    @model_validator(mode="after")
+    def _connections_need_a_key(self) -> AgentSettings:
+        if self.connections and not self.has_credentials_key:
+            raise ValueError(
+                "agents.connections needs agents.credentials_key (FCS_AGENTS__CREDENTIALS_KEY, "
+                "e.g. from `openssl rand -base64 32`) to encrypt the tokens people save"
+            )
+        return self
 
     @property
     def has_credentials_key(self) -> bool:

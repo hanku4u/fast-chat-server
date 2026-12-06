@@ -183,21 +183,40 @@ Needs the `tracing` extra (OpenTelemetry).
 
 ## `agents` (`AgentSettings`)
 
-Whose LLM provider agents run on. See `docs/agents.md`, "People's own providers".
+Whose LLM provider agents run on, and the company services people connect for
+agent tools. See `docs/agents.md`, "People's own providers" and "Connections to
+company services".
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
 | `credentials` | `"server" \| "user"` | `"server"` | `server`: each agent runs on the model it was registered with, on the operator's key. `user`: agents run on the provider each person sets up in their settings, and don't answer people who haven't. An agent can override this with `MatrixAgent(credentials=...)` |
-| `credentials_key` | `SecretStr \| None` | `None` | Encrypts the API keys people save: 32 random bytes, base64 (`openssl rand -base64 32`). Needed when any agent uses `user`; the server refuses to start without it. Changing it makes saved keys unreadable, so people have to enter them again |
+| `credentials_key` | `SecretStr \| None` | `None` | Encrypts the API keys and connection tokens people save: 32 random bytes, base64 (`openssl rand -base64 32`). Needed when any agent uses `user`; the server refuses to start without it. Changing it makes saved keys unreadable, so people have to enter them again |
 | `credentials_key_file` | `Path \| None` | `None` | A file holding the same, instead of `credentials_key` |
 | `openai` | `bool` | `True` | Offer OpenAI itself (`https://api.openai.com/v1`) |
 | `allowed_base_urls` | `list[str]` | `[]` | OpenAI-compatible servers people may choose (Ollama, vLLM, LiteLLM...), e.g. `["http://ollama.internal:11434/v1"]`. Exact base URLs; they may be on private networks |
 | `allow_public_base_urls` | `bool` | `False` | Also accept any other `https` base URL a person enters, if its host resolves to public addresses only (checked on every request) |
-| `test_timeout_seconds` | `float` | `15` | Timeout for listing a provider's models from the settings page |
+| `test_timeout_seconds` | `float` | `15` | Timeout for listing a provider's models, or checking a connection's token, from the settings page |
+| `connections` | `list[ConnectionServiceSettings]` | `[]` | Company services people connect their own accounts to, for agent tools (below). Needs `credentials_key` |
+| `connection_timeout_seconds` | `float` | `30` | Timeout for agent tools' requests to connected services |
+
+Each entry of `connections`:
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `id` | `str` | required | What agents and tools call it (`MatrixAgent(connections=["jira"])`, `ctx.deps.connection("jira")`): lower-case letters, digits, `-` and `_`, up to 32 |
+| `kind` | `"gitlab" \| "jira" \| "confluence" \| "custom"` | `"custom"` | A preset for `name`, `auth` and `check_path` |
+| `name` | `str \| None` | the kind's name, or `id` | Shown to people ("Connect Jira") |
+| `base_url` | `str` | required | Where the service is, e.g. `https://jira.corp.example`. Tools' requests go to paths under it. May be on a private network |
+| `auth` | `"bearer" \| "header" \| "basic" \| None` | from `kind`, else `bearer` | How the token is sent: `Authorization: Bearer`, a header of its own, or basic auth with a user name people enter too |
+| `header` | `str \| None` | `None` | The header for `auth: "header"`, e.g. `X-JFrog-Art-Api` |
+| `check_path` | `str \| None` | from `kind` | A path that answers 200 for a valid token, ideally with the account's details. `None`: tokens are saved unchecked |
+| `token_url` | `str \| None` | `None` | Where people create a token, linked next to the form |
+| `ca_bundle` | `Path \| None` | `None` | A PEM file of CA certificates, for services with certificates from an internal CA |
 
 As environment variables: `FCS_AGENTS__CREDENTIALS=user`,
 `FCS_AGENTS__CREDENTIALS_KEY=...`,
-`FCS_AGENTS__ALLOWED_BASE_URLS='["http://ollama.internal:11434/v1"]'`.
+`FCS_AGENTS__ALLOWED_BASE_URLS='["http://ollama.internal:11434/v1"]'`,
+`FCS_AGENTS__CONNECTIONS='[{"id": "jira", "kind": "jira", "base_url": "https://jira.corp.example"}]'`.
 
 ## Signing key
 

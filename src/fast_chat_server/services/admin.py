@@ -33,6 +33,7 @@ from fast_chat_server.storage.models import (
     Room,
     RoomAlias,
     User,
+    UserConnection,
     UserExternalId,
     UserLlmProvider,
 )
@@ -108,6 +109,7 @@ class AdminService:
                 .where(FederationDestination.failures > 0)
             )
             providers = await self.server.llm.configured_count(session)
+            connection_counts = await self.server.connections.counts(session)
         settings = self.server.settings
         return {
             "server_name": settings.server_name,
@@ -139,6 +141,10 @@ class AdminService:
                 "credentials": settings.agents.credentials,
                 "own_providers_available": self.server.llm.available,
                 "users_with_provider": providers,
+                "connections": [
+                    {"id": s.id, "name": s.name, "users": connection_counts.get(s.id, 0)}
+                    for s in settings.agents.connections
+                ],
             },
         }
 
@@ -219,6 +225,13 @@ class AdminService:
                 )
             ).scalars()
             llm = await session.get(UserLlmProvider, user_id)
+            connections = (
+                await session.execute(
+                    select(UserConnection)
+                    .where(UserConnection.user_id == user_id)
+                    .order_by(UserConnection.service_id)
+                )
+            ).scalars()
             memberships = await session.execute(
                 select(CurrentStateEvent.room_id, CurrentStateEvent.membership).where(
                     CurrentStateEvent.type == "m.room.member",
@@ -242,6 +255,14 @@ class AdminService:
                 "rooms": {room_id: membership for room_id, membership in memberships},
                 # The LLM provider they set up for agents, without the key.
                 "llm_provider": self.server.llm.describe(llm, hint=False) if llm else None,
+                # Their connections to company services, without the tokens.
+                "connections": [
+                    {
+                        **self.server.connections.describe(c, hint=False),
+                        "name": self.server.connections.name_of(c.service_id),
+                    }
+                    for c in connections
+                ],
             }
 
     async def _leave_all(self, user_id: str, reason: str) -> list[str]:
@@ -276,8 +297,9 @@ class AdminService:
         async with self.server.transaction() as session:
             user = await self._local_user(session, user_id)
             user.is_deactivated = True
-            # Their API key goes too: nobody can use it any more.
+            # Their API key and connection tokens go too: nobody can use them any more.
             await session.execute(delete(UserLlmProvider).where(UserLlmProvider.user_id == user_id))
+            await session.execute(delete(UserConnection).where(UserConnection.user_id == user_id))
             await self._audit(session, admin, "deactivate_user", user_id, leave_rooms=leave_rooms)
         await self.server.auth.logout_all(user_id)
         left = await self._leave_all(user_id, "Account deactivated") if leave_rooms else []
@@ -347,6 +369,19 @@ class AdminService:
             await session.delete(row)
             await self._audit(session, admin, "remove_llm_provider", user_id, provider=provider)
         return {"user_id": user_id, "removed": True}
+
+    async def remove_connection(self, admin: str, user_id: str, service_id: str) -> dict[str, Any]:
+        """Remove a user's connection (and token) to a company service."""
+        async with self.server.transaction() as session:
+            await self._local_user(session, user_id)
+            row = await session.get(UserConnection, (user_id, service_id))
+            if row is None:
+                raise MatrixError(
+                    404, ErrCode.NOT_FOUND, f"This user hasn't connected {service_id!r}"
+                )
+            await session.delete(row)
+            await self._audit(session, admin, "remove_connection", user_id, service=service_id)
+        return {"user_id": user_id, "service": service_id, "removed": True}
 
     async def logout_user(self, admin: str, user_id: str) -> dict[str, Any]:
         async with self.server.transaction() as session:

@@ -8,6 +8,9 @@
 * Agents that run on people's own providers (``credentials="user"``) use the
   provider of the person who asked; people who haven't set one up get a notice
   (at most hourly per agent and room) instead of an answer.
+* Agents with ``connections`` need the asker to have connected those company
+  services; tools act with the asker's token (``ctx.deps.connection``). Missing
+  or refused connections stop the run with a notice asking them to connect.
 
 Agent jobs run in the process that persisted the triggering event. With several
 workers, per-room ordering holds per worker only (see the plan, Phase 4).
@@ -36,6 +39,7 @@ from fast_chat_server.core.auth_rules import get_user_power_level
 from fast_chat_server.core.ids import UserID
 from fast_chat_server.core.room_versions import get_room_version
 from fast_chat_server.errors import MatrixError
+from fast_chat_server.services.connections import ConnectionNeeded
 from fast_chat_server.services.events import visible_event
 from fast_chat_server.services.llm_providers import LlmProvider
 from fast_chat_server.services.serialize import EventSerializer
@@ -98,6 +102,8 @@ class AgentRuntime:
             raise ValueError(f"agent {user_id} is already registered")
         if self._running and self.uses_user_credentials(agent):
             self._check_user_credentials()
+        if self._running:
+            self._check_connections(agent)
         agent.user_id = user_id
         self.agents[user_id] = agent
         if self._running:
@@ -128,9 +134,20 @@ class AgentRuntime:
                 "`openssl rand -base64 32`) so their API keys can be stored"
             )
 
+    def _check_connections(self, agent: MatrixAgent[Any]) -> None:
+        configured = self.server.connections.services
+        unknown = [s for s in agent.connections if s not in configured]
+        if unknown:
+            raise RuntimeError(
+                f"agent {agent.localpart} needs connections {', '.join(unknown)}, which "
+                "aren't in agents.connections (FCS_AGENTS__CONNECTIONS)"
+            )
+
     async def _startup(self, _server: MatrixServer) -> None:
         if any(self.uses_user_credentials(a) for a in self.agents.values()):
             self._check_user_credentials()
+        for agent in self.agents.values():
+            self._check_connections(agent)
         for agent in self.agents.values():
             await self._provision(agent)
         await self._fail_interrupted_runs()
@@ -307,9 +324,16 @@ class AgentRuntime:
             room = await self.server.events.get_room(session, pending.room_id)
             state = await self.server.events.current_state(session, pending.room_id)
         level = get_user_power_level(state, sender, get_room_version(room.room_version))
-        allowed = level >= agent.approval_power_level or (
-            not approved and sender == pending.requester
-        )
+        if agent.approval_by == "requester":
+            # The tools act with the requester's access: only they approve. Others
+            # who could approve may still deny.
+            allowed = sender == pending.requester or (
+                not approved and level >= agent.approval_power_level
+            )
+        else:
+            allowed = level >= agent.approval_power_level or (
+                not approved and sender == pending.requester
+            )
         if not allowed:
             logger.info("%s may not decide approval %s", sender, target)
             return True
@@ -502,6 +526,15 @@ class AgentRuntime:
             return None  # people on other servers set up providers there, not here
         return await self.server.llm.load(user_id)
 
+    @staticmethod
+    def _notice_relation(
+        event: dict[str, Any], relation: dict[str, Any] | None
+    ) -> dict[str, Any] | None:
+        """Notices go where they asked: a reply, not a new thread they might not open."""
+        if thread_root(event) is not None:
+            return relation
+        return {"m.in_reply_to": {"event_id": event["event_id"]}}
+
     async def _ask_for_provider(
         self,
         agent: MatrixAgent[Any],
@@ -541,6 +574,66 @@ class AgentRuntime:
             extra={"m.mentions": {"user_ids": [user_id]}},
         )
 
+    async def _ask_to_connect(
+        self,
+        agent: MatrixAgent[Any],
+        room_id: str,
+        user_id: str,
+        service_ids: list[str],
+        reason: str,
+        relation: dict[str, Any] | None,
+        names: dict[str, str],
+        *,
+        always: bool = False,
+    ) -> None:
+        """Tell someone the agent needs their connection to company services (at most
+        hourly per agent and room, unless ``always``)."""
+        assert agent.user_id is not None
+        if not always and not await self.server.bus.cache.add(
+            f"agents:needs_connection:{agent.user_id}:{room_id}:{user_id}:{','.join(service_ids)}",
+            b"1",
+            NEEDS_PROVIDER_NOTICE_MS,
+        ):
+            return
+        connections = self.server.connections
+        services = " and ".join(connections.name_of(s) for s in service_ids)
+        who = names.get(user_id, user_id)
+        if reason == "remote":
+            body = (
+                f"{who}: {agent.display_name} uses {services} with each person's own "
+                f"account, which only people on {self.server.settings.server_name} can "
+                f"connect."
+            )
+        elif reason == "refused":
+            body = (
+                f"{who}: {services} refused your token (it may have expired or been "
+                f"revoked). Connect it again in your settings (Connections)."
+            )
+        elif reason == "unreadable":
+            body = (
+                f"{who}: your saved {services} token can't be used any more. Connect it "
+                f"again in your settings (Connections)."
+            )
+        else:
+            body = (
+                f"{who}: {agent.display_name} works with {services} as you. Connect "
+                f"your account in your settings (Connections) to use it."
+            )
+        await self._send(
+            agent,
+            room_id,
+            body,
+            relation,
+            {
+                "status": "needs_connection",
+                "user": user_id,
+                "services": service_ids,
+                "reason": reason,
+            },
+            notice=True,
+            extra={"m.mentions": {"user_ids": [user_id]}},
+        )
+
     async def _run(self, job: _Job) -> None:
         agent, room_id, event = job.agent, job.room_id, job.event
         assert agent.user_id is not None
@@ -552,13 +645,24 @@ class AgentRuntime:
         if self.uses_user_credentials(agent):
             provider = await self._provider_of(sender)
             if provider is None:
-                # A reply where they asked, not a new thread they might not open.
-                notice_relation = (
-                    relation
-                    if thread_root(event) is not None
-                    else {"m.in_reply_to": {"event_id": event["event_id"]}}
+                await self._ask_for_provider(
+                    agent, room_id, sender, self._notice_relation(event, relation), names
                 )
-                await self._ask_for_provider(agent, room_id, sender, notice_relation, names)
+                return
+        if agent.connections:
+            connected = await self.server.connections.connected(sender)
+            missing = [s for s in agent.connections if s not in connected]
+            if missing:
+                local = UserID.parse(sender).server_name == self.server.settings.server_name
+                await self._ask_to_connect(
+                    agent,
+                    room_id,
+                    sender,
+                    missing,
+                    "missing" if local else "remote",
+                    self._notice_relation(event, relation),
+                    names,
+                )
                 return
         job.model_name = provider.model if provider else agent.model_name
         run_id = await self._start_run(
@@ -618,6 +722,8 @@ class AgentRuntime:
             await self._finish_run(run_id, "error", error="cancelled", started=started)
             raise
         except Exception as exc:
+            if await self._connection_needed(exc, job, run_id, sender, relation, started):
+                return
             logger.exception("agent %s failed in %s", agent.user_id, room_id)
             await self._finish_run(run_id, "error", error=repr(exc), started=started)
             await self._send(
@@ -714,6 +820,10 @@ class AgentRuntime:
             await self._restore_approval(pending, started)
             raise
         except Exception as exc:
+            if await self._connection_needed(
+                exc, job, run_id, pending.requester, relation, started
+            ):
+                return
             logger.exception("agent %s failed resuming %s", agent.user_id, run_id)
             await self._finish_run(run_id, "error", error=repr(exc), started=started)
             await self._send(
@@ -727,6 +837,42 @@ class AgentRuntime:
             )
         finally:
             await self.server.typing.set_typing(job.room_id, agent.user_id, False, 0)
+
+    async def _connection_needed(
+        self,
+        exc: BaseException,
+        job: _Job,
+        run_id: str,
+        requester: str,
+        relation: dict[str, Any] | None,
+        started: float,
+    ) -> bool:
+        """If a tool stopped because the requester needs to connect a service, end the
+        run and ask them to. False for any other failure."""
+        needed = _find_connection_needed(exc)
+        if needed is None:
+            return False
+        await self._finish_run(
+            run_id,
+            "error",
+            error=f"needs connection {needed.service_id} ({needed.reason})",
+            started=started,
+        )
+        names = await self._names(job.room_id)
+        notice_relation = (
+            self._notice_relation(job.event, relation) if job.pending is None else relation
+        )
+        await self._ask_to_connect(
+            job.agent,
+            job.room_id,
+            requester,
+            [needed.service_id],
+            needed.reason,
+            notice_relation,
+            names,
+            always=True,
+        )
+        return True
 
     async def _restore_approval(self, pending: AgentPendingApproval, started: float) -> None:
         try:
@@ -763,10 +909,14 @@ class AgentRuntime:
                 f"• {c['tool_name']}({', '.join(f'{k}={v!r}' for k, v in c['args'].items())})"
                 for c in calls
             )
+            if agent.approval_by == "requester":
+                names = await self._names(job.room_id)
+                who = f"only {names.get(requester, requester)} can approve, as it acts as them"
+            else:
+                who = f"needs power level {agent.approval_power_level}"
             body = (
                 f"{agent.display_name} wants to run:\n{described}\n"
-                f"React with ✅ to approve or ❌ to deny "
-                f"(needs power level {agent.approval_power_level})."
+                f"React with ✅ to approve or ❌ to deny ({who})."
             )
             approval_info = {
                 "run_id": run_id,
@@ -775,6 +925,10 @@ class AgentRuntime:
                 "approve_key": "✅",
                 "deny_key": "❌",
                 "min_power_level": agent.approval_power_level,
+                # "requester": only this user may approve (others with the power
+                # level may still deny).
+                "approval_by": agent.approval_by,
+                "requester": requester,
             }
             event_id = await self._send(
                 agent,
@@ -854,3 +1008,20 @@ class AgentRuntime:
         except MatrixError:
             logger.exception("agent %s could not send to %s", agent.user_id, room_id)
             return ""
+
+
+def _find_connection_needed(exc: BaseException | None) -> ConnectionNeeded | None:
+    """The ConnectionNeeded a tool raised, possibly wrapped (exception groups, causes)."""
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, ConnectionNeeded):
+            return exc
+        if isinstance(exc, BaseExceptionGroup):
+            for inner in exc.exceptions:
+                found = _find_connection_needed(inner)
+                if found is not None:
+                    return found
+            return None
+        exc = exc.__cause__ or exc.__context__
+    return None

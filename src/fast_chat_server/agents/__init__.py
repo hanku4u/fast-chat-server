@@ -19,5 +19,15 @@ matrix.agents.register(helpdesk)
 from fast_chat_server.agents.agent import MatrixAgent
 from fast_chat_server.agents.context import AgentContext, RoomHandle
 from fast_chat_server.agents.triggers import Trigger, TriggerInput, on
+from fast_chat_server.services.connections import ConnectionNeeded, ServiceConnection
 
-__all__ = ["AgentContext", "MatrixAgent", "RoomHandle", "Trigger", "TriggerInput", "on"]
+__all__ = [
+    "AgentContext",
+    "ConnectionNeeded",
+    "MatrixAgent",
+    "RoomHandle",
+    "ServiceConnection",
+    "Trigger",
+    "TriggerInput",
+    "on",
+]

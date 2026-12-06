@@ -15,6 +15,7 @@ from fast_chat_server.core.ids import UserID
 
 ReplyMode = Literal["auto", "thread", "reply", "message"]
 Credentials = Literal["server", "user"]
+Approvers = Literal["power_level", "requester"]
 DepsFactory = Callable[[AgentContext[Any]], "AppDepsT | Awaitable[AppDepsT]"]
 RoomFilter = Sequence[str] | Callable[[str], bool] | None
 
@@ -48,6 +49,14 @@ class MatrixAgent(Generic[AppDepsT]):
             operator's key) or ``"user"`` (the provider and model the person asking
             set up in their settings; ``model`` is then not used). ``None``: the
             server's ``agents.credentials`` setting.
+        connections: ids of company services (``agents.connections``) the agent
+            needs: people who haven't connected them are asked to before it answers.
+            Tools reach them with ``await ctx.deps.connection(id)``.
+        approval_by: who may approve tool calls: ``"power_level"`` (anyone with
+            ``approval_power_level``) or ``"requester"`` (only the person who asked,
+            whose access the tools use). ``None``: ``"requester"`` for agents with
+            ``connections``, ``"power_level"`` otherwise. Anyone who may approve, and
+            the requester, may deny.
         agent: adopt an existing ``pydantic_ai.Agent`` instead of creating one.
     """
 
@@ -71,6 +80,8 @@ class MatrixAgent(Generic[AppDepsT]):
         max_runs_per_minute: int = 20,
         usage_limits: UsageLimits | None = None,
         credentials: Credentials | None = None,
+        connections: Sequence[str] = (),
+        approval_by: Approvers | None = None,
         agent: Agent[AgentContext[AppDepsT], str] | None = None,
         **agent_kwargs: Any,
     ) -> None:
@@ -92,6 +103,14 @@ class MatrixAgent(Generic[AppDepsT]):
         if credentials not in (None, "server", "user"):
             raise ValueError('credentials must be "server", "user" or None')
         self.credentials: Credentials | None = credentials
+        if isinstance(connections, str):
+            raise TypeError('connections is a list of service ids: connections=["jira"]')
+        self.connections: list[str] = list(dict.fromkeys(connections))
+        if approval_by not in (None, "power_level", "requester"):
+            raise ValueError('approval_by must be "power_level", "requester" or None')
+        self.approval_by: Approvers = approval_by or (
+            "requester" if self.connections else "power_level"
+        )
         self.user_id: str | None = None  # set when registered with a server
         if agent is None:
             agent = Agent(

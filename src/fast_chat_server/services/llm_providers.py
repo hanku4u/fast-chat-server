@@ -4,7 +4,7 @@ A person picks OpenAI or an OpenAI-compatible server, a model and an API key in
 their settings. Agents then run on that when this person asks them, so their
 tokens go on the person's bill instead of the operator's.
 
-* Keys are encrypted at rest with ``agents.credentials_key`` (XChaCha20-Poly1305,
+* Keys are encrypted at rest with ``agents.credentials_key`` (see ``secrets.py``;
   bound to the user ID), and never returned by any API once saved: only their
   last four characters are.
 * Base URLs are where the server sends a person's prompts (and key), so they are
@@ -20,16 +20,12 @@ tokens go on the person's bill instead of the operator's.
 from __future__ import annotations
 
 import asyncio
-import base64
-import binascii
 import ipaddress
 import logging
-import os
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
-from nacl import bindings
 from nacl.exceptions import CryptoError
 from sqlalchemy import delete, func, select
 
@@ -62,7 +58,6 @@ MAX_KEY_LENGTH = 4096
 MAX_MODEL_LENGTH = 255
 MAX_MODELS_LISTED = 500
 DAY_MS = 24 * 60 * 60 * 1000
-_NONCE = bindings.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES
 _MODEL_TIMEOUT = _http.Timeout(300.0, connect=10.0)
 
 
@@ -128,7 +123,6 @@ class LlmProviderService:
         self.server = server
         # Tests send provider requests to an ASGI app instead (see route_to_app).
         self._test_app: Any = None
-        self._key: bytes | None = None
         self._clients: dict[bool, Any] = {}
 
     @property
@@ -140,45 +134,13 @@ class LlmProviderService:
     @property
     def available(self) -> bool:
         """Whether people can save providers (the server has a credentials key)."""
-        return bool(self.settings.has_credentials_key)
-
-    def _secret(self) -> bytes:
-        if self._key is None:
-            settings = self.settings
-            if settings.credentials_key is not None:
-                text = settings.credentials_key.get_secret_value()
-            elif settings.credentials_key_file is not None:
-                text = settings.credentials_key_file.read_text()
-            else:
-                raise RuntimeError("agents.credentials_key is not set")
-            try:
-                key = base64.b64decode(text.strip(), validate=True)
-            except (binascii.Error, ValueError):
-                key = b""
-            if len(key) != bindings.crypto_aead_xchacha20poly1305_ietf_KEYBYTES:
-                raise RuntimeError(
-                    "agents.credentials_key must be 32 bytes, base64-encoded "
-                    "(`openssl rand -base64 32`)"
-                )
-            self._key = key
-        return self._key
-
-    def check_key(self) -> None:
-        """Raise if the credentials key is missing or malformed (at startup)."""
-        self._secret()
+        return self.server.secrets.available
 
     def encrypt(self, user_id: str, api_key: str) -> bytes:
-        nonce = os.urandom(_NONCE)
-        sealed = bindings.crypto_aead_xchacha20poly1305_ietf_encrypt(
-            api_key.encode(), user_id.encode(), nonce, self._secret()
-        )
-        return nonce + sealed
+        return self.server.secrets.seal(user_id, api_key)
 
     def decrypt(self, user_id: str, blob: bytes) -> str:
-        plain = bindings.crypto_aead_xchacha20poly1305_ietf_decrypt(
-            blob[_NONCE:], user_id.encode(), blob[:_NONCE], self._secret()
-        )
-        return bytes(plain).decode()
+        return self.server.secrets.open(user_id, blob)
 
     # --- what people may choose ----------------------------------------------------------
 

@@ -59,6 +59,7 @@ shares one connection between sessions, which background tasks can disturb.
 | `tests/integration/test_security.py` | Regression tests for the security bugs #5–#16. |
 | `tests/integration/test_agents.py` | The Pydantic AI agent runtime with `FunctionModel`/`TestModel`. |
 | `tests/integration/test_agent_providers.py` | Agents on people's own LLM providers, against a fake OpenAI-compatible server: needing a provider, who pays, server-paid agents, the credentials key, keys staying with their base URL, public base URLs, approvals, admin removal and deactivation. |
+| `tests/integration/test_agent_connections.py` | Connections to company services, against fake services: the account API, token checks and auth schemes, tools acting with the asker's token, refused tokens, undeclared connections, approvals by the requester, admin removal and deactivation, settings validation. |
 | `tests/integration/test_agents_fixes.py` | Regression tests for agent bugs #29–#35: event triggers, approval failures, cancellation and crashes, remote approvers, thread fallbacks, run metrics. |
 | `tests/integration/test_api_ops_fixes.py` | Regression tests for ops, media and API bugs #37–#48: the Docker database path, the removed `--workers` option, startup cleanup, late agent registration, streamed uploads and quotas, 400s for bad input, `/forget`, `publicRooms` totals, remote alias servers. |
 | `tests/integration/test_admin.py` | The admin API. |

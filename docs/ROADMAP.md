@@ -171,9 +171,11 @@ optional mTLS between department servers for networks that require it.
 
 ### Connections to company services (agents acting as the person who asks)
 
-**Today:** agent tools can call other systems only with credentials the
-operator gives them, so every person's question is answered with the same
-access.
+**Today:** the server side is done (step 1 below, in `services/connections.py`
+and [agents.md](agents.md#connections-to-company-services)): the settings, the
+account API, `ctx.deps.connection()`, the gate and notices, approvals by the
+requester, and the admin API. People can only connect through the API: the web
+client doesn't offer it yet.
 
 **Done looks like:** people connect their own accounts on company services
 (self-hosted GitLab, Jira, Confluence, or any service that takes a token), and
@@ -199,9 +201,9 @@ the tools: developers write the tools they need.
 
 Plan, one PR each against main:
 
-1. Server side: settings, encrypted storage, the account API, token checks,
+1. ~~Server side: settings, encrypted storage, the account API, token checks,
    `ctx.deps.connection()`, the `connections=[...]` gate and notices, refused
-   tokens, approvals by the token's owner, admin view and removal.
+   tokens, approvals by the token's owner, admin view and removal.~~ Done.
 2. Web client: a Connections section in the profile, the gate and Connect
    buttons, the admin view.
 3. Docs and an example: a tool author's guide with example GitLab, Jira and
