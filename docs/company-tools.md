@@ -104,6 +104,10 @@ JSON.
   relative `_links.webui`.
 - **Plain text**: strip HTML (Confluence's storage format) before returning
   it.
+- **Exports go in a file**, not the context: for "all issues of the sprint as a
+  spreadsheet", build the CSV in the tool, send it with
+  `await ctx.deps.send_file(csv, "sprint.csv")`, and return a one-line summary
+  ([Sending files](agents.md#sending-files)).
 
 ## When the service says no
 

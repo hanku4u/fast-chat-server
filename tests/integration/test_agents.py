@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import struct
 from typing import Any
 
 import pytest
@@ -25,6 +26,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from fast_chat_server.agents import AgentContext, MatrixAgent, on
 from fast_chat_server.agents.context import RoomHandle
+from fast_chat_server.errors import MatrixError
 from fast_chat_server.testing.harness import TestHomeserver
 from tests.conftest import reset_postgres
 
@@ -375,3 +377,74 @@ async def test_markdown_can_be_turned_off(database_url: str) -> None:
         [reply] = agent_messages(await alice.messages(dm))
         assert reply["content"]["body"] == "**bold**"
         assert "formatted_body" not in reply["content"]
+
+
+def png(width: int, height: int) -> bytes:
+    """Just enough of a PNG for its size to be read."""
+    ihdr = struct.pack(">II", width, height) + b"\x08\x02\x00\x00\x00"
+    return b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + ihdr + b"\x00" * 4
+
+
+async def test_tools_send_files_next_to_the_answer(database_url: str) -> None:
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if any(isinstance(p, ToolReturnPart) for p in messages[-1].parts):
+            return ModelResponse(parts=[TextPart("Here's the report.")])
+        return ModelResponse(parts=[ToolCallPart("make_report", {})])
+
+    helper = MatrixAgent(localpart="helper", model=FunctionModel(respond))
+
+    @helper.tool
+    async def make_report(ctx: RunContext[AgentContext[None]]) -> str:
+        """Write the report."""
+        await ctx.deps.send_file("job,state\nbuild,ok\n", "report.csv")
+        await ctx.deps.send_file(png(640, 480), "chart.png", caption="Builds this week")
+        return "sent report.csv and chart.png"
+
+    async with TestHomeserver(
+        database_url=database_url, agents=[helper], media={"max_upload_bytes": 1000}
+    ) as hs:
+        alice = await hs.login("alice")
+        bob = await hs.login("bob")
+        room = await alice.create_room(name="Team", invite=[bob.user_id, BOT])
+        await bob.post(f"/v3/rooms/{room}/join")
+        await hs.agents_idle()
+        asked = await alice.send(room, "helper, the weekly report please")
+        await hs.agents_idle()
+
+        csv, chart, answer = (e["content"] for e in agent_messages(await alice.messages(room)))
+        # All in the thread under the question, files before the answer.
+        for content in (csv, chart, answer):
+            assert content["m.relates_to"]["rel_type"] == "m.thread"
+            assert content["m.relates_to"]["event_id"] == asked
+        assert answer["body"] == "Here's the report."
+
+        assert csv["msgtype"] == "m.file"
+        assert (csv["body"], csv["filename"]) == ("report.csv", "report.csv")
+        assert csv["info"] == {"mimetype": "text/csv; charset=utf-8", "size": 19}
+        assert csv["fcs.agent"]["status"] == "file"
+        assert csv["fcs.agent"]["agent"] == BOT
+
+        assert chart["msgtype"] == "m.image"
+        assert (chart["body"], chart["filename"]) == ("Builds this week", "chart.png")
+        assert chart["info"] == {"mimetype": "image/png", "size": 33, "w": 640, "h": 480}
+
+        # Anyone in the room downloads them like any upload.
+        server, media_id = csv["url"].removeprefix("mxc://").split("/")
+        resp = await bob.http.get(
+            f"/chat/_matrix/client/v1/media/download/{server}/{media_id}",
+            headers={"Authorization": f"Bearer {bob.token}"},
+        )
+        assert resp.status_code == 200
+        assert resp.content == b"job,state\nbuild,ok\n"
+        assert resp.headers["content-type"].startswith("text/csv")
+
+        # Without a relation (the room handle): a plain message; too big: 413.
+        handle = RoomHandle(hs.server, room, BOT)
+        event_id = await handle.send_file(b"\x00\x01", "data.bin")
+        sent = agent_messages(await alice.messages(room))[-1]
+        assert sent["event_id"] == event_id
+        assert "m.relates_to" not in sent["content"]
+        assert sent["content"]["info"]["mimetype"] == "application/octet-stream"
+        with pytest.raises(MatrixError) as too_big:
+            await handle.send_file("x" * 2000, "big.txt")
+        assert too_big.value.status_code == 413

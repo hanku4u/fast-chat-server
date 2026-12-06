@@ -62,6 +62,7 @@ on its own.
    - "who is in this room?" (a tool that reads the room)
    - "open a ticket: printer on floor 3 is jammed": this tool needs approval. Approve or deny it on the card, which reacts ✅ or ❌ on the request.
    - "list tickets" (answered in Markdown, shown as a table)
+   - "export tickets" (sends a CSV file to download)
 
    In a group room, add an agent from *Room details* and @mention it, or start a message with `!help`. It answers in a thread. **Echo** repeats what you say.
 
