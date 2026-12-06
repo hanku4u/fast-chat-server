@@ -70,6 +70,26 @@ export async function documents(s, { eng }) {
   const alicePanel = await panelOf(alice);
   const bobPanel = await panelOf(bob);
 
+  // The panel's left edge resizes it (remembered); a double-click resets it.
+  const widthOf = () => alicePanel.evaluate((el) => Math.round(el.getBoundingClientRect().width));
+  const before = await widthOf();
+  const handle = alicePanel.getByRole("separator", { name: "Resize document panel" });
+  const box = await handle.boundingBox();
+  await alice.mouse.move(box.x + box.width / 2, box.y + 200);
+  await alice.mouse.down();
+  await alice.mouse.move(box.x + box.width / 2 - 150, box.y + 200, { steps: 5 });
+  await alice.mouse.up();
+  const wider = await widthOf();
+  if (Math.abs(wider - (before + 150)) > 4) throw new Error(`resized from ${before} to ${wider}, expected +150`);
+  if (Number(await alice.evaluate(() => localStorage.getItem("fcs.artifactWidth"))) !== wider) {
+    throw new Error("the width should be remembered");
+  }
+  await handle.focus();
+  await alice.keyboard.press("ArrowRight");
+  if ((await widthOf()) !== wider - 32) throw new Error("the right arrow should narrow it by 32px");
+  await handle.dblclick();
+  if (Math.abs((await widthOf()) - before) > 4) throw new Error("a double-click should reset the width");
+
   // Alice edits: Bob sees it, and can't start editing too.
   await alicePanel.getByRole("button", { name: "Edit" }).click();
   const text = alicePanel.getByLabel("Document text");

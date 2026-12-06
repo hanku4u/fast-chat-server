@@ -16,7 +16,7 @@ import {
 } from "../lib/artifacts";
 import { formatSize } from "../lib/media";
 import { errorText, me, track } from "../lib/session";
-import { artifactView, leaveEditing, notify, panel } from "../lib/store";
+import { artifactView, artifactWidth, leaveEditing, notify, panel, setArtifactWidth } from "../lib/store";
 import { type ArtifactVersion, buildTimeline, nameOf } from "../lib/timeline";
 
 const props = defineProps<{ room: Room }>();
@@ -197,13 +197,59 @@ onBeforeUnmount(() => {
   endEdit();
 });
 
+// --- resizing: drag the left edge (or arrow keys on it; double-click resets) ---
+
+const MIN_WIDTH = 320;
+/** Room left for the conversation: the rail, the room list and 20rem. */
+const maxWidth = (): number => Math.max(MIN_WIDTH, window.innerWidth - 72 - 240 - 320);
+const clampWidth = (w: number): number => Math.min(maxWidth(), Math.max(MIN_WIDTH, w));
+const panelEl = ref<HTMLElement | null>(null);
+const resizing = ref(false);
+
+function startResize(event: PointerEvent): void {
+  event.preventDefault();
+  const handle = event.currentTarget as HTMLElement;
+  handle.setPointerCapture(event.pointerId);
+  resizing.value = true;
+  const startX = event.clientX;
+  const startWidth = panelEl.value?.getBoundingClientRect().width ?? MIN_WIDTH;
+  const move = (e: PointerEvent): void => setArtifactWidth(clampWidth(startWidth + startX - e.clientX));
+  const up = (): void => {
+    resizing.value = false;
+    handle.removeEventListener("pointermove", move);
+    handle.removeEventListener("pointerup", up);
+    handle.removeEventListener("pointercancel", up);
+  };
+  handle.addEventListener("pointermove", move);
+  handle.addEventListener("pointerup", up);
+  handle.addEventListener("pointercancel", up);
+}
+
+function resizeBy(delta: number): void {
+  const current = artifactWidth.value ?? panelEl.value?.getBoundingClientRect().width ?? MIN_WIDTH;
+  setArtifactWidth(clampWidth(current + delta));
+}
+
 function when(ts: number): string {
   return new Date(ts).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 }
 </script>
 
 <template>
-  <aside class="panel artifact-panel" aria-label="Document">
+  <aside ref="panelEl" class="panel artifact-panel" :class="{ resizing }" aria-label="Document">
+    <div
+      class="resize-handle"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize document panel"
+      :aria-valuenow="artifactWidth ?? undefined"
+      tabindex="0"
+      title="Drag to resize · double-click to reset"
+      @pointerdown="startResize"
+      @dblclick="setArtifactWidth(null)"
+      @keydown.left.prevent="resizeBy(32)"
+      @keydown.right.prevent="resizeBy(-32)"
+    />
     <header class="row">
       <span class="kind" aria-hidden="true">{{ shown?.kind === "csv" ? "▦" : "📄" }}</span>
       <h3 :title="shown?.title">{{ shown?.title ?? "Document" }}</h3>
@@ -294,7 +340,10 @@ function when(ts: number): string {
 </template>
 
 <style scoped>
-.panel { background: var(--panel); border-left: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.panel { position: relative; background: var(--panel); border-left: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.resize-handle { position: absolute; left: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; z-index: 2; touch-action: none; }
+.resize-handle:hover, .resize-handle:focus-visible, .resizing .resize-handle { background: var(--accent-soft); outline: none; box-shadow: inset 2px 0 0 var(--accent); }
+.resizing { user-select: none; }
 header { height: 48px; flex-shrink: 0; padding: 0 0.75rem 0 1rem; gap: 0.5rem; box-shadow: 0 1px 0 rgba(0, 0, 0, 0.2); }
 h3 { margin: 0; font-size: 1rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kind { font-size: 1.05rem; }

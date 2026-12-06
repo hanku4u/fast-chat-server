@@ -16,7 +16,7 @@ import ThreadPanel from "./ThreadPanel.vue";
 import { computed } from "vue";
 import { me, track } from "../lib/session";
 import { currentSpace } from "../lib/spaces";
-import { currentRoom, dialog, dialogRoomId, panel } from "../lib/store";
+import { artifactWidth, currentRoom, dialog, dialogRoomId, panel } from "../lib/store";
 
 // A space is never shown as a chat room: its home page stands in for it.
 const room = computed(() => (currentRoom.value && !currentRoom.value.isSpaceRoom() ? currentRoom.value : null));
@@ -29,7 +29,11 @@ const dialogRoom = computed(() => {
 </script>
 
 <template>
-  <div class="layout" :class="{ 'with-panel': room && panel !== 'none' }">
+  <div
+    class="layout"
+    :class="{ 'with-panel': room && panel !== 'none' }"
+    :style="artifactWidth ? { '--artifact-width': `min(${artifactWidth}px, calc(100vw - 72px - 15rem - 20rem))` } : undefined"
+  >
     <SpaceRail />
     <SideBar />
     <RoomView v-if="room" :key="room.roomId" :room="room" />
@@ -62,11 +66,16 @@ const dialogRoom = computed(() => {
 .layout.with-panel { grid-template-columns: 72px 15rem 1fr 16.5rem; }
 .layout.with-panel:has(.thread-panel) { grid-template-columns: 72px 15rem 1fr 24rem; }
 /* A document gets about half of the room (a split view). */
-.layout.with-panel:has(.artifact-panel) { grid-template-columns: 72px 15rem minmax(20rem, 1fr) minmax(22rem, 1.1fr); }
+/* Dragging its edge sets --artifact-width. */
+.layout.with-panel:has(.artifact-panel) {
+  grid-template-columns: 72px 15rem minmax(20rem, 1fr) var(--artifact-width, minmax(22rem, 1.1fr));
+}
 .empty { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 2rem; text-align: center; background: var(--panel); }
 @media (max-width: 60rem) {
   .layout.with-panel { grid-template-columns: 72px 13rem 1fr 15rem; }
-  .layout.with-panel:has(.artifact-panel) { grid-template-columns: 72px 13rem minmax(14rem, 1fr) minmax(16rem, 1fr); }
+  .layout.with-panel:has(.artifact-panel) {
+    grid-template-columns: 72px 13rem minmax(14rem, 1fr) var(--artifact-width, minmax(16rem, 1fr));
+  }
 }
 .center { justify-content: center; }
 </style>
