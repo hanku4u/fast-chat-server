@@ -562,7 +562,7 @@ class AdminService:
             await self._audit(
                 session, admin, "delete_media", media_id, uploader=media.user_id, size=media.size
             )
-        self.server.media.delete_file(media_id)
+        await self.server.media.delete_file(media_id)
         return {"media_id": media_id, "deleted": True}
 
     # --- federation -------------------------------------------------------------------

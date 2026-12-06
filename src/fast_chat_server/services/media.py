@@ -1,13 +1,13 @@
-"""Local media repository (files on disk, metadata in the database).
+"""Local media repository: files in a ``MediaStore``, metadata in the database.
 
-Media IDs are random; files are stored by media ID. Thumbnails return the
-original image in this prototype.
+Media IDs are random; a file's store key is ``<first two characters>/<media ID>``.
+Thumbnails return the original image.
 """
 
 from __future__ import annotations
 
 import hashlib
-import os
+import logging
 import re
 from collections.abc import AsyncIterable, AsyncIterator
 from pathlib import Path
@@ -17,29 +17,50 @@ from sqlalchemy import func, select
 
 from fast_chat_server.core.ids import random_string
 from fast_chat_server.errors import ErrCode, MatrixError
+from fast_chat_server.media_store import LocalStore, MediaStore, StoredFile
 from fast_chat_server.services.util import now_ms
 from fast_chat_server.storage.models import Media
 
 if TYPE_CHECKING:
     from fast_chat_server.app import MatrixServer
 
+logger = logging.getLogger(__name__)
+
 _MEDIA_ID = re.compile(r"^[A-Za-z0-9_-]{1,255}$")
+
+
+def local_key(media_id: str) -> str:
+    """The store key of a local upload: sharded by its first two characters."""
+    return f"{media_id[:2]}/{media_id}"
+
+
+def create_store(server: MatrixServer) -> MediaStore:
+    settings = server.settings.media
+    return LocalStore(settings.store_path)
 
 
 class MediaService:
     def __init__(self, server: MatrixServer) -> None:
         self.server = server
+        self._store: MediaStore | None = None
 
     @property
-    def root(self) -> Path:
-        return self.server.settings.media.store_path
+    def store(self) -> MediaStore:
+        if self._store is None:
+            self._store = create_store(self.server)
+        return self._store
 
-    def _path(self, media_id: str) -> Path:
-        return self.root / media_id[:2] / media_id
+    async def start(self) -> None:
+        await self.store.start()
 
-    def delete_file(self, media_id: str) -> None:
+    async def stop(self) -> None:
+        if self._store is not None:
+            await self._store.close()
+            self._store = None
+
+    async def delete_file(self, media_id: str) -> None:
         if _MEDIA_ID.match(media_id):
-            self._path(media_id).unlink(missing_ok=True)
+            await self.store.delete(local_key(media_id))
 
     async def upload(
         self,
@@ -51,8 +72,9 @@ class MediaService:
         """Store an upload and return its ``mxc://`` URI.
 
         ``data`` may be streamed: it is written to a temporary file as it arrives,
-        never held in memory whole. The file is moved into place only once its
-        database row is committed, and deleted on any failure.
+        never held in memory whole. The file is stored before its database row is
+        committed, so a row always has a file; if the commit fails the stored file
+        is deleted again.
         """
         settings = self.server.settings.media
         quota = settings.max_bytes_per_user
@@ -60,27 +82,34 @@ class MediaService:
         if quota is not None and used >= quota:
             raise MatrixError(413, ErrCode.TOO_LARGE, "Media storage quota exceeded")
         media_id = random_string(24)
-        path = self._path(media_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{media_id}.{random_string(8)}.tmp")
+        key = local_key(media_id)
+        store = self.store
+        tmp = store.staging_dir / f"{media_id}.{random_string(8)}.tmp"
         try:
             size, digest = await self._write(tmp, data, settings.max_upload_bytes)
             if quota is not None and used + size > quota:
                 raise MatrixError(413, ErrCode.TOO_LARGE, "Media storage quota exceeded")
-            async with self.server.transaction() as session:
-                session.add(
-                    Media(
-                        media_id=media_id,
-                        content_type=content_type or "application/octet-stream",
-                        upload_name=filename,
-                        size=size,
-                        sha256=digest,
-                        user_id=user_id,
-                        created_ts=now_ms(),
-                        quarantined=False,
+            await store.put(key, tmp)
+            try:
+                async with self.server.transaction() as session:
+                    session.add(
+                        Media(
+                            media_id=media_id,
+                            content_type=content_type or "application/octet-stream",
+                            upload_name=filename,
+                            size=size,
+                            sha256=digest,
+                            user_id=user_id,
+                            created_ts=now_ms(),
+                            quarantined=False,
+                        )
                     )
-                )
-            os.replace(tmp, path)
+            except BaseException:
+                try:
+                    await store.delete(key)
+                except Exception:
+                    logger.exception("couldn't delete %s after a failed upload", key)
+                raise
         finally:
             tmp.unlink(missing_ok=True)
         return f"mxc://{self.server.settings.server_name}/{media_id}"
@@ -109,7 +138,7 @@ class MediaService:
             )
         return int(total or 0)
 
-    async def get(self, server_name: str, media_id: str) -> tuple[Media, Path]:
+    async def get(self, server_name: str, media_id: str) -> tuple[Media, StoredFile]:
         if server_name != self.server.settings.server_name:
             raise MatrixError(404, ErrCode.NOT_FOUND, "Remote media is not supported")
         if not _MEDIA_ID.match(media_id):
@@ -118,10 +147,11 @@ class MediaService:
             row = await session.get(Media, media_id)
         if row is None or row.quarantined:
             raise MatrixError(404, ErrCode.NOT_FOUND, "Media not found")
-        path = self._path(media_id)
-        if not path.exists():
+        stored = await self.store.get(local_key(media_id))
+        if stored is None:
+            logger.warning("media %s has a database row but no stored file", media_id)
             raise MatrixError(404, ErrCode.NOT_FOUND, "Media not found")
-        return row, path
+        return row, stored
 
 
 async def _once(data: bytes) -> AsyncIterator[bytes]:

@@ -234,6 +234,7 @@ class MatrixServer:
             self._http = httpx.AsyncClient(transport=self._http_transport, timeout=30.0)
             self._notifier = StreamNotifier(bus)
             await self._notifier.start()
+            await self.media.start()
             await self.typing.start()
             await self.federation.start()
             for hook in self._startup_hooks:
@@ -267,6 +268,7 @@ class MatrixServer:
                 logger.exception("shutdown hook %r failed", hook)
         await self.federation.stop()
         await self.typing.stop()
+        await self.media.stop()
         self.tracing.shutdown()
         if self._notifier is not None:
             await self._notifier.stop()

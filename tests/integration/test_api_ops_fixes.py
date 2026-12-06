@@ -100,7 +100,7 @@ async def test_failed_upload_leaves_no_file(hs: TestHomeserver, monkeypatch: Any
             content=b"hello",
             headers={"Authorization": f"Bearer {alice.token}", "Content-Type": "text/plain"},
         )
-    root = hs.server.media.root
+    root = hs.server.settings.media.store_path
     files = [p for p in root.rglob("*") if p.is_file()] if root.exists() else []
     assert files == []
 

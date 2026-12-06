@@ -1,9 +1,10 @@
 # Media
 
-The media repository stores files uploaded by local users on local disk, with
-metadata in the database. Code: `services/media.py` (`MediaService`) and
-`api/media.py` (routes). Admin operations are in `services/admin.py` and
-`api/admin.py`. Paths are relative to `src/fast_chat_server`.
+The media repository stores files uploaded by local users in a media store,
+with metadata in the database. Code: `services/media.py` (`MediaService`),
+`media_store/` (the storage backends) and `api/media.py` (routes). Admin
+operations are in `services/admin.py` and `api/admin.py`. Paths are relative to
+`src/fast_chat_server`.
 
 ## Endpoints
 
@@ -42,15 +43,16 @@ path, `preview_url` (both prefixes), asynchronous upload (`POST
 1. If `max_bytes_per_user` is set and the user's stored media already reaches
    it, 413 `M_TOO_LARGE`.
 2. Generates a 24-character media ID (`random_string(24)`, ASCII letters and
-   digits) and streams the body to a uniquely named `.tmp` file next to its
-   final path, computing the SHA-256 as it goes. The body is never held in
-   memory whole. Past `max_upload_bytes` it stops with 413 (this covers chunked
-   uploads without `Content-Length`).
+   digits) and streams the body to a uniquely named `.tmp` file in the store's
+   staging directory, computing the SHA-256 as it goes. The body is never held
+   in memory whole. Past `max_upload_bytes` it stops with 413 (this covers
+   chunked uploads without `Content-Length`).
 3. Checks the quota again with the real size.
-4. Inserts the `media` row in a transaction, then renames the file into place
-   with `os.replace()`.
-5. Deletes the `.tmp` file in a `finally`, so a failure at any step (including
-   the database insert) leaves no file behind.
+4. Stores the file (`MediaStore.put`), then inserts the `media` row in a
+   transaction. If the insert fails, the stored file is deleted again, so every
+   row has a file.
+5. Deletes the `.tmp` file in a `finally`, so a failure at any step leaves no
+   file behind.
 
 It returns `mxc://{server_name}/{media_id}`, which the endpoint returns as
 `content_uri`. The quota is the sum of `size` over all of the user's `media`
@@ -70,7 +72,12 @@ the same usage.
 - there is no `media` row, or the row is quarantined,
 - the file is missing on disk.
 
-The response is a Starlette `FileResponse` with:
+It also returns 404 (and logs a warning) when the row exists but the store has
+no file.
+
+When the store has the file on local disk, the response is a Starlette
+`FileResponse` (which handles range requests). Otherwise it is a
+`StreamingResponse` with a `Content-Length`. Both have:
 
 | Header | Value |
 |---|---|
@@ -81,17 +88,39 @@ The response is a Starlette `FileResponse` with:
 
 The thumbnail endpoint uses the same function, so it returns the original file.
 
-## Storage layout
+## Storage
 
-Files live under `settings.media.store_path` (default `media_store`, relative to
-the process's working directory). `MediaService._path()` shards by the first
-two characters of the media ID:
+`MediaService` stores files in a `MediaStore` (`media_store/base.py`), chosen by
+`media.backend` and created when the server starts (`MediaService.start()`).
+A store only moves bytes, by key:
+
+| Method | Does |
+|---|---|
+| `put(key, source)` | Stores a finished local file (moving it when it can) |
+| `get(key)` | Returns a `StoredFile` (`size`, `chunks()`, and `path` when on local disk) or `None` |
+| `delete(key)` | Deletes; no error if missing |
+| `list_keys()` | Every stored key, for maintenance |
+| `staging_dir` | A local directory where files are received before `put` |
+
+A key is a `/`-separated relative path. `check_key()` rejects empty segments,
+`.` and `..`, and characters outside `A-Z a-z 0-9 . _ : [ ] = -`, so a key can
+never point outside the store. A local upload's key is `local_key(media_id)`:
+the first two characters of the media ID, then the ID.
+
+### Local disk (`backend = "local"`)
+
+`LocalStore` (`media_store/local.py`) keeps files under
+`settings.media.store_path` (default `media_store`, relative to the process's
+working directory), one file per key:
 
 ```
 media_store/
   Ab/
     AbX3kq...   # file named by media ID, no extension
+  tmp/          # uploads being received (staging_dir)
 ```
+
+Because the staging directory is inside the store, `put` is a rename.
 
 Metadata is in the `media` table (`storage/models.py`, class `Media`):
 `media_id` (primary key), `content_type`, `upload_name`, `size`, `sha256`,
@@ -105,6 +134,7 @@ volume); nothing in the code replicates files.
 
 | Setting | Env variable | Default | Meaning |
 |---|---|---|---|
+| `backend` | `FCS_MEDIA__BACKEND` | `local` | Storage backend (see [Storage](#storage)) |
 | `store_path` | `FCS_MEDIA__STORE_PATH` | `media_store` | Root directory for files |
 | `max_upload_bytes` | `FCS_MEDIA__MAX_UPLOAD_BYTES` | 50 MiB | Upload limit; also reported as `m.upload.size` |
 | `max_bytes_per_user` | `FCS_MEDIA__MAX_BYTES_PER_USER` | `None` | Optional per-user storage quota in bytes |

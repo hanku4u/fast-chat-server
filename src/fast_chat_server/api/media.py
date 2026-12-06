@@ -7,7 +7,7 @@ from typing import Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from fast_chat_server.api.deps import Auth, Server
 from fast_chat_server.errors import ErrCode, MatrixError
@@ -36,8 +36,8 @@ def _config(server: Server) -> dict[str, Any]:
 
 async def _download(
     server: Server, server_name: str, media_id: str, filename: str | None = None
-) -> FileResponse:
-    row, path = await server.media.get(server_name, media_id)
+) -> Response:
+    row, stored = await server.media.get(server_name, media_id)
     name = filename or row.upload_name
     content_type = row.content_type
     disposition = "inline" if content_type in INLINE_TYPES else "attachment"
@@ -50,7 +50,11 @@ async def _download(
         if name
         else disposition,
     }
-    return FileResponse(path, media_type=content_type, headers=headers)
+    if stored.path is not None:
+        # On local disk: FileResponse adds range requests (seeking in videos).
+        return FileResponse(stored.path, media_type=content_type, headers=headers)
+    headers["Content-Length"] = str(stored.size)
+    return StreamingResponse(stored.chunks(), media_type=content_type, headers=headers)
 
 
 @client_router.get("/config")
@@ -62,14 +66,14 @@ async def client_config(server: Server, requester: Auth) -> dict[str, Any]:
 @client_router.get("/download/{server_name}/{media_id}/{filename}")
 async def client_download(
     server: Server, requester: Auth, server_name: str, media_id: str, filename: str | None = None
-) -> FileResponse:
+) -> Response:
     return await _download(server, server_name, media_id, filename)
 
 
 @client_router.get("/thumbnail/{server_name}/{media_id}")
 async def client_thumbnail(
     server: Server, requester: Auth, server_name: str, media_id: str
-) -> FileResponse:
+) -> Response:
     return await _download(server, server_name, media_id)
 
 
@@ -100,7 +104,7 @@ async def upload(
 @legacy_router.get("/download/{server_name}/{media_id}/{filename}")
 async def legacy_download(
     server: Server, server_name: str, media_id: str, filename: str | None = None
-) -> FileResponse:
+) -> Response:
     if not server.settings.media.allow_unauthenticated_download:
         raise MatrixError(404, ErrCode.NOT_FOUND, "Use /_matrix/client/v1/media/download")
     return await _download(server, server_name, media_id, filename)
