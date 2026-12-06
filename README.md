@@ -193,12 +193,14 @@ fcs run --host 0.0.0.0 --port 8008
 `FCS_PUBLIC_BASEURL=https://chat.example.com`.
 
 Extras add optional parts: `server` (uvicorn, for `fcs run`), `postgres`,
-`redis`, `agents` (Pydantic AI), `metrics`, `tracing`, `testing` (the mock GitLab
-and `TestHomeserver`), and `all`. For example
+`redis`, `s3` (media in S3 or Ceph, MinIO and other S3-compatible stores),
+`agents` (Pydantic AI), `metrics`, `tracing`, `testing` (the mock GitLab and
+`TestHomeserver`), and `all`. For example
 `pip install 'fast-chat-server[server,postgres,redis]'`.
 
 Other commands: `fcs user` manages password users (`add`, `passwd`, `admin`,
-`no-admin`), `fcs migrate` applies database migrations (they also run at startup
+`no-admin`), `fcs media` moves media into S3 and checks the store,
+`fcs migrate` applies database migrations (they also run at startup
 unless `FCS_AUTO_MIGRATE=false`), and `fcs gen-key` creates a signing key.
 
 ## Configuration

@@ -38,6 +38,8 @@ postgres = ["asyncpg>=0.29"]
 redis = ["redis>=5.0"]
 agents = ["pydantic-ai-slim>=1.0"]
 server = ["uvicorn[standard]>=0.30"]
+# Media in S3 or an S3-compatible store (Ceph RGW, MinIO, R2...).
+s3 = ["aiobotocore>=2.15"]
 metrics = ["prometheus-client>=0.20"]
 tracing = [
     "opentelemetry-api>=1.25",
@@ -46,7 +48,7 @@ tracing = [
 ]
 # Test helpers in fast_chat_server.testing (mock GitLab, TestHomeserver).
 testing = ["asgi-lifespan>=2.1"]
-all = ["fast-chat-server[postgres,redis,server,testing,agents,metrics,tracing]"]
+all = ["fast-chat-server[postgres,redis,server,testing,agents,metrics,tracing,s3]"]
 
 [project.scripts]
 fcs = "fast_chat_server.cli:main"
@@ -70,6 +72,8 @@ dev = [
     "canonicaljson>=2.0",
     "asyncpg>=0.29",
     "redis>=5.0",
+    # An in-process S3 for the S3 media store tests.
+    "moto[server]>=5.0",
 ]
 
 [build-system]
@@ -140,5 +144,5 @@ mypy_path = "src"
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["nacl.*", "signedjson.*", "canonicaljson.*"]
+module = ["nacl.*", "signedjson.*", "canonicaljson.*", "aiobotocore.*"]
 ignore_missing_imports = true

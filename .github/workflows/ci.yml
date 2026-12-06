@@ -20,6 +20,10 @@ jobs:
   test:
     name: test (py${{ matrix.python }}, ${{ matrix.db }}, ${{ matrix.bus }})
     runs-on: ubuntu-latest
+    # Both uv sync and uv run use this Python. Without it, uv run follows
+    # .python-version (3.13) and makes a new environment without the extras.
+    env:
+      UV_PYTHON: ${{ matrix.python }}
     strategy:
       fail-fast: false
       matrix:
@@ -51,7 +55,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      - run: uv sync --all-extras --python ${{ matrix.python }}
+      - run: uv sync --all-extras
       - name: Select backends
         run: |
           if [ "${{ matrix.db }}" = postgres ]; then

@@ -130,7 +130,51 @@ Metadata is in the `media` table (`storage/models.py`, class `Media`):
 not used for deduplication.
 
 With several workers, every worker must see the same `store_path` (a shared
-volume); nothing in the code replicates files.
+volume); nothing in the code replicates files. Or use S3.
+
+### S3 and S3-compatible stores (`backend = "s3"`)
+
+`S3Store` (`media_store/s3.py`, needs `pip install 'fast-chat-server[s3]'`,
+which brings `aiobotocore`) keeps each key as the object `<prefix><key>` in
+`media.s3.bucket`. It works with AWS S3 and with S3-compatible services: set
+`endpoint_url`, and for Ceph RGW or MinIO usually `force_path_style`. All
+workers share the bucket, so no shared disk is needed.
+
+```bash
+FCS_MEDIA__BACKEND=s3
+FCS_MEDIA__S3__BUCKET=chat-media
+FCS_MEDIA__S3__ENDPOINT_URL=https://rgw.example.com   # leave out for AWS
+FCS_MEDIA__S3__FORCE_PATH_STYLE=true                  # Ceph RGW, MinIO
+FCS_MEDIA__S3__REGION=us-east-1
+FCS_MEDIA__S3__ACCESS_KEY_ID=...                      # or the AWS credential chain
+FCS_MEDIA__S3__SECRET_ACCESS_KEY=...
+```
+
+- **Client:** one long-lived client, opened when the server starts. Checksums
+  are only sent when an operation requires them
+  (`request_checksum_calculation="when_required"`), because some S3-compatible
+  services reject the newer default ones. Retries: 3 attempts, standard mode.
+- **`put`:** files up to 16 MiB are one `PutObject`; larger files are a
+  multipart upload in 16 MiB parts, read one part at a time. A failed multipart
+  upload is aborted.
+- **`get`:** a `HeadObject` for the size; the body (`GetObject`) is only opened
+  when the response streams it.
+- **Staging:** uploads and remote fetches are received in
+  `<system temp dir>/fcs-media-staging` (set `TMPDIR` to move it) before they go
+  to the bucket. It needs room for the largest file times the concurrent uploads.
+- **`list_keys`:** `ListObjectsV2` under the prefix; objects that aren't valid
+  keys are ignored.
+- **Redirects:** with `redirect_downloads`, client downloads (`/_matrix/client/v1/media/download`
+  and the legacy path) answer `307` with a presigned `GetObject` URL that sets
+  `Content-Type` and `Content-Disposition`, and `Cache-Control: no-store`. The
+  bucket then needs CORS allowing the web client's origin, and the server's
+  `Content-Security-Policy` is not on the file's response. Federation downloads
+  never redirect.
+
+The bucket needs `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`,
+`s3:ListBucket` and `s3:AbortMultipartUpload` for the configured credentials.
+To move existing files from disk into the bucket, see `fcs media
+copy-from-local` in [`configuration.md`](configuration.md#fcs-media-).
 
 ## Media across servers
 
@@ -209,7 +253,8 @@ and `Content-Security-Policy` rules as local media.
 
 | Setting | Env variable | Default | Meaning |
 |---|---|---|---|
-| `backend` | `FCS_MEDIA__BACKEND` | `local` | Storage backend (see [Storage](#storage)) |
+| `backend` | `FCS_MEDIA__BACKEND` | `local` | Storage backend: `local` or `s3` (see [Storage](#storage)) |
+| `s3.*` | `FCS_MEDIA__S3__*` | | The S3 store; see [`configuration.md`](configuration.md#medias3-s3settings) |
 | `store_path` | `FCS_MEDIA__STORE_PATH` | `media_store` | Root directory for files |
 | `max_upload_bytes` | `FCS_MEDIA__MAX_UPLOAD_BYTES` | 50 MiB | Upload limit; also reported as `m.upload.size` |
 | `max_bytes_per_user` | `FCS_MEDIA__MAX_BYTES_PER_USER` | `None` | Optional per-user storage quota in bytes |
@@ -253,6 +298,14 @@ URI. `GET /_fcs/admin/v1/server` reports the total media count and bytes.
   onwards, failures (404, unreachable and remembered, too large leaves nothing),
   `remote_fetch` off, `allow_remote=false`, a pre-v1.11 server, redirects
   (followed, and refused into private addresses), a 1 MiB file.
+- `tests/unit/test_media_store.py`: the store contract, run against both
+  backends (S3 on moto's in-process server, or a real service with
+  `FCS_TEST_S3_ENDPOINT`, `FCS_TEST_S3_ACCESS_KEY`, `FCS_TEST_S3_SECRET_KEY`).
+- `tests/unit/test_media_store_s3.py`: multipart uploads (and aborting a failed
+  one), the prefix, presigned URLs, settings validation.
+- `tests/integration/test_media.py`: a server on S3 (upload, streamed download,
+  admin delete), redirect downloads, remote copies kept in the bucket, and
+  `fcs media copy-from-local` / `check` moving a server from disk to S3.
 - `tests/unit/test_multipart.py`: the multipart reader and writer, split at every
   chunk size, malformed bodies, the size limit.
 - `examples/vue-client/tests/federation.mjs`: an image posted on each server

@@ -26,6 +26,7 @@ Backends are chosen with environment variables (`tests/conftest.py`):
 |---|---|
 | `FCS_TEST_DATABASE_URL` | A Postgres URL, e.g. `postgresql+asyncpg://postgres:postgres@localhost:5432/fcs_test`. Tests using the `database_url`/`db`/`hs` fixtures run twice, on SQLite and on Postgres. The `public` schema is dropped and recreated before each test, so use a throwaway database. In the two-server `servers` fixture, `sales` uses Postgres and `eng` SQLite. |
 | `FCS_TEST_REDIS_URL` | A Redis or Dragonfly URL. The bus tests run against it and the `hs` fixture uses it as `redis_url`. The selected DB index is flushed before each test. Without it, Redis tests are skipped. |
+| `FCS_TEST_S3_ENDPOINT` | An S3-compatible endpoint (MinIO, Ceph RGW...), with `FCS_TEST_S3_ACCESS_KEY` and `FCS_TEST_S3_SECRET_KEY`. The S3 media store tests create a new bucket per test on it. Without it they run against moto's S3 server in the test process (the `moto[server]` dev dependency). |
 
 SQLite tests use a temporary file per test, not `:memory:`: in-memory SQLite
 shares one connection between sessions, which background tasks can disturb.

@@ -12,8 +12,10 @@ a matrix:
 from __future__ import annotations
 
 import os
-from collections.abc import AsyncIterator
+import uuid
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sqlalchemy import text
@@ -54,3 +56,52 @@ async def db(database_url: str) -> AsyncIterator[Database]:
         yield database
     finally:
         await database.close()
+
+
+# --- S3 -------------------------------------------------------------------------------
+#
+# The S3 media store tests run against moto's S3 server in this process. Set
+# FCS_TEST_S3_ENDPOINT (with FCS_TEST_S3_ACCESS_KEY / FCS_TEST_S3_SECRET_KEY) to
+# run them against a real S3-compatible service instead, such as MinIO or Ceph RGW.
+
+S3_ENDPOINT = os.environ.get("FCS_TEST_S3_ENDPOINT")
+
+
+@pytest.fixture(scope="session")
+def s3_endpoint() -> Iterator[str]:
+    if S3_ENDPOINT:
+        yield S3_ENDPOINT
+        return
+    from moto.server import ThreadedMotoServer
+
+    server = ThreadedMotoServer(ip_address="127.0.0.1", port=0, verbose=False)
+    server.start()
+    host, port = server.get_host_and_port()
+    try:
+        yield f"http://{host}:{port}"
+    finally:
+        server.stop()
+
+
+@pytest.fixture
+def s3_settings(s3_endpoint: str) -> dict[str, Any]:
+    """Settings for a new, empty bucket (as a dict for ``media.s3``)."""
+    import boto3
+
+    settings: dict[str, Any] = {
+        "bucket": f"fcs-test-{uuid.uuid4().hex[:12]}",
+        "prefix": "media/",
+        "region": "us-east-1",
+        "endpoint_url": s3_endpoint,
+        "force_path_style": True,
+        "access_key_id": os.environ.get("FCS_TEST_S3_ACCESS_KEY", "testing"),
+        "secret_access_key": os.environ.get("FCS_TEST_S3_SECRET_KEY", "testing"),
+    }
+    boto3.client(
+        "s3",
+        region_name="us-east-1",
+        endpoint_url=s3_endpoint,
+        aws_access_key_id=settings["access_key_id"],
+        aws_secret_access_key=settings["secret_access_key"],
+    ).create_bucket(Bucket=settings["bucket"])
+    return settings

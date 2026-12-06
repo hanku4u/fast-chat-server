@@ -102,10 +102,44 @@ class AuthSettings(BaseModel):
         return patterns
 
 
+class S3Settings(BaseModel):
+    """``media.backend = "s3"``: AWS S3 or an S3-compatible store (Ceph RGW, MinIO...)."""
+
+    bucket: str | None = None
+    # Prepended to every object key, e.g. "fcs/" to share a bucket.
+    prefix: str = ""
+    region: str | None = None
+    # For S3-compatible stores, e.g. "https://rgw.example.com". None: AWS.
+    endpoint_url: str | None = None
+    # Path-style URLs (endpoint/bucket/key); Ceph RGW and MinIO usually need this.
+    force_path_style: bool = False
+    # Leave both unset to use the standard AWS credential chain (environment
+    # variables AWS_ACCESS_KEY_ID/..., shared config files, IAM roles).
+    access_key_id: str | None = None
+    secret_access_key: SecretStr | None = None
+    connect_timeout_seconds: float = Field(default=10.0, gt=0)
+    read_timeout_seconds: float = Field(default=60.0, gt=0)
+    # Answer client downloads with a redirect to a short-lived presigned URL
+    # instead of sending the file through the server. Off by default: the bucket
+    # then needs CORS for the web client, and the server's own security headers
+    # (Content-Security-Policy sandbox) are not on the response.
+    redirect_downloads: bool = False
+    redirect_expiry_seconds: int = Field(default=300, ge=1, le=7 * 24 * 3600)
+
+    @field_validator("prefix")
+    @classmethod
+    def _prefix(cls, prefix: str) -> str:
+        if prefix.startswith("/"):
+            raise ValueError("media.s3.prefix must not start with /")
+        return prefix
+
+
 class MediaSettings(BaseModel):
     # Where files are stored. "local": under store_path on this machine.
-    backend: Literal["local"] = "local"
+    # "s3": in media.s3.bucket (needs the s3 extra).
+    backend: Literal["local", "s3"] = "local"
     store_path: Path = Path("media_store")
+    s3: S3Settings = Field(default_factory=S3Settings)
     max_upload_bytes: int = 50 * 1024 * 1024
     # Total bytes one user may have uploaded (None: no limit).
     max_bytes_per_user: int | None = None
@@ -124,6 +158,12 @@ class MediaSettings(BaseModel):
     @property
     def remote_limit(self) -> int:
         return self.remote_max_bytes or self.max_upload_bytes
+
+    @model_validator(mode="after")
+    def _s3_needs_bucket(self) -> MediaSettings:
+        if self.backend == "s3" and not self.s3.bucket:
+            raise ValueError("media.backend is s3: set media.s3.bucket (FCS_MEDIA__S3__BUCKET)")
+        return self
 
 
 class MetricsSettings(BaseModel):

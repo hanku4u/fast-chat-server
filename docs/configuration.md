@@ -125,7 +125,7 @@ Details: [`authentication.md`](authentication.md).
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
-| `backend` | `"local"` | `"local"` | Where files are stored. `local`: under `store_path` |
+| `backend` | `"local" \| "s3"` | `"local"` | Where files are stored. `local`: under `store_path`. `s3`: in `media.s3.bucket` (needs the `s3` extra) |
 | `store_path` | `Path` | `media_store` (relative to the working directory) | Where uploaded files are stored, as `<store_path>/<first 2 chars>/<media_id>` |
 | `max_upload_bytes` | `int` | `52428800` (50 MiB) | Larger uploads get `413 M_TOO_LARGE`; also returned as `m.upload.size` from the media config endpoint |
 | `max_bytes_per_user` | `int \| None` | `None` | Total bytes of local media one user may store; an upload past it gets `413 M_TOO_LARGE`. `None` means no quota |
@@ -134,6 +134,25 @@ Details: [`authentication.md`](authentication.md).
 | `remote_max_bytes` | `int \| None` | `None` | Largest remote file to fetch (`None`: `max_upload_bytes`); larger ones get `502 M_TOO_LARGE` |
 | `remote_timeout_seconds` | `float` | `60` | Limit for one remote fetch, start to finish |
 | `remote_retry_seconds` | `float` | `30` | After a failed fetch, return the same error for this long before asking the origin again |
+
+### `media.s3` (`S3Settings`)
+
+Used when `media.backend` is `s3`. Environment variables are
+`FCS_MEDIA__S3__<NAME>`, e.g. `FCS_MEDIA__S3__BUCKET`.
+
+| Setting | Type | Default | Meaning |
+|---|---|---|---|
+| `bucket` | `str \| None` | `None` | The bucket. Required with `backend = "s3"` (startup fails without it) |
+| `prefix` | `str` | `""` | Prepended to every object key, e.g. `fcs/` to share a bucket. Must not start with `/` |
+| `region` | `str \| None` | `None` | AWS region. For S3-compatible stores, whatever they expect (often `us-east-1`) |
+| `endpoint_url` | `str \| None` | `None` | The S3 API URL of an S3-compatible store, e.g. `https://rgw.example.com` for Ceph RGW. `None`: AWS |
+| `force_path_style` | `bool` | `False` | Path-style URLs (`endpoint/bucket/key`). Ceph RGW and MinIO usually need it |
+| `access_key_id` | `str \| None` | `None` | Credentials. Leave both unset to use the standard AWS chain (`AWS_ACCESS_KEY_ID`, shared config files, IAM roles) |
+| `secret_access_key` | `SecretStr \| None` | `None` | |
+| `connect_timeout_seconds` | `float` | `10` | Connection timeout to the store |
+| `read_timeout_seconds` | `float` | `60` | Read timeout |
+| `redirect_downloads` | `bool` | `False` | Answer client downloads with a `307` to a presigned URL instead of sending the file. Needs bucket CORS for the web client, and the response lacks the server's security headers. Federation downloads are always sent by the server |
+| `redirect_expiry_seconds` | `int` | `300` | How long a presigned URL works |
 
 ## `metrics` (`MetricsSettings`)
 
@@ -264,6 +283,25 @@ The password is asked for twice on the terminal, or read from the first line of
 stdin with `--password-stdin` (for scripts: `echo "$PW" | fcs user add ...`). It
 is never a command-line argument, which would show in the shell history and the
 process list. It has to meet `auth.password_min_length`.
+
+### `fcs media ...`
+
+Maintains the media store, without a running server. It reads the same `FCS_*`
+variables as the server.
+
+| Command | What it does |
+|---|---|
+| `fcs media copy-from-local [--source DIR] [--overwrite]` | Copies every file from a local media directory (default `FCS_MEDIA__STORE_PATH`) into the configured store, keeping the same keys. Files the store already has are skipped unless `--overwrite`. The local files are left in place. Refuses to run while `media.backend` is `local` |
+| `fcs media check [--limit N]` | Compares the `media` and `remote_media` rows with the files in the store and lists rows with no file (their downloads are 404) and files with no row. Exits 1 if any row has no file |
+
+Moving a server from local disk to S3:
+
+1. Set `FCS_MEDIA__BACKEND=s3` and the `FCS_MEDIA__S3__*` settings, keeping
+   `FCS_MEDIA__STORE_PATH` pointing at the old directory.
+2. `fcs media copy-from-local` while the server still runs on local disk.
+3. Restart the server with the new settings.
+4. `fcs media copy-from-local` again, for files uploaded in between (only those
+   are copied), then `fcs media check`.
 
 ### `fcs mock-oidc`
 
