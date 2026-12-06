@@ -70,6 +70,13 @@ on its own.
    picks OpenAI or an allowed self-hosted server (`FCS_AGENTS__ALLOWED_BASE_URLS`,
    e.g. `'["http://localhost:11434/v1"]'` for Ollama) under *AI provider* in their
    profile. Until they do, Writer asks them to set one up.
+
+   **Tracker** works with Jira as the person who asks. It is there when the
+   server also lists a `jira` service, e.g.
+   `FCS_AGENTS__CONNECTIONS='[{"id": "jira", "kind": "jira", "base_url": "https://jira.corp.example"}]'`.
+   Each person connects their Jira account under *Connections* in their profile
+   by pasting a personal access token; then "show my issues" reads theirs, and
+   "comment on OPS-7: deploying now" comments as them once they approve it.
 3. **Federation** (Docker setup). As alice on eng, create a room and invite
    `@carol:sales.localhost`. As carol on sales, accept: the history from before
    she joined loads from eng. Carol can add sales' own Helpdesk, which then

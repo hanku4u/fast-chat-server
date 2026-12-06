@@ -117,6 +117,11 @@ function removeLlm(userId: string): void {
   void act(() => admin.removeLlmProvider(userId), `Removed ${userId}'s AI provider`, userId);
 }
 
+function removeConnection(userId: string, serviceId: string, name: string): void {
+  if (!confirm(`Remove ${userId}'s ${name} connection and token? Agents can't work with ${name} as them until they connect it again.`)) return;
+  void act(() => admin.removeConnection(userId, serviceId), `Removed ${userId}'s ${name} connection`, userId);
+}
+
 function deactivate(u: AdminUser): void {
   if (!confirm(`Deactivate ${u.user_id}? They are signed out everywhere and can't sign in again until reactivated.`)) return;
   const leave = confirm("Also remove them from all their rooms?");
@@ -191,6 +196,20 @@ function deactivate(u: AdminUser): void {
                   <button class="danger remove-llm" @click="removeLlm(details.user_id)">Remove key</button>
                 </template>
               </div>
+              <div v-if="details.connections?.length" class="connections">
+                <h4>Connections</h4>
+                <div v-for="conn in details.connections" :key="conn.service" class="connection">
+                  <div>
+                    {{ conn.name }}<template v-if="conn.account_name"> · {{ conn.account_name }}</template>
+                    <span v-if="conn.status === 'refused'" class="badge danger">token refused</span>
+                    <span v-else-if="!conn.usable" class="badge danger">unusable</span>
+                  </div>
+                  <div class="muted">
+                    Token saved · {{ formatTs(conn.updated_ts) }}
+                    <button class="link danger remove-connection" @click="removeConnection(details.user_id, conn.service, conn.name)">Remove</button>
+                  </div>
+                </div>
+              </div>
             </div>
           </td>
         </tr>
@@ -242,6 +261,7 @@ form input:not([type="checkbox"]) { width: 100%; margin-bottom: 0.6rem; }
 .details td { background: var(--panel-alt); }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 1rem; }
 .remove-llm { margin-top: 0.4rem; }
+.connection { margin-bottom: 0.35rem; }
 h4 { margin: 0 0 0.3rem; }
 .more { margin-top: 0.75rem; }
 </style>

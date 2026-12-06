@@ -18,6 +18,12 @@ With ``FCS_AGENTS__CREDENTIALS_KEY`` set (``openssl rand -base64 32``), a third
 agent, Writer, runs on each person's own AI provider: people set up OpenAI or a
 server from ``FCS_AGENTS__ALLOWED_BASE_URLS`` in their profile first.
 
+With a ``jira`` service in ``FCS_AGENTS__CONNECTIONS`` too, a fourth agent,
+Tracker, works with Jira as the person who asks: they connect their Jira account
+in their profile (Connections) with a personal access token first::
+
+    FCS_AGENTS__CONNECTIONS='[{"id": "jira", "kind": "jira", "base_url": "https://jira.corp.example"}]'
+
 Run it locally (SQLite, in-memory bus, mock GitLab on :9000)::
 
     uv run fcs mock-oidc --port 9000 &
@@ -211,6 +217,62 @@ writer: MatrixAgent[None] = MatrixAgent(
 )
 
 
+# --- the tracker agent (works with Jira as the person who asks) --------------------------
+
+TRACKER_HELP = (
+    "I'm a scripted demo agent that works with Jira as you. Try:\n"
+    '• "show my issues"\n'
+    '• "comment on OPS-7: deploying now" (needs your approval: it posts as you)'
+)
+
+
+def tracker_route(text: str) -> tuple[str, dict[str, Any]] | None:
+    lowered = text.lower()
+    if "comment" in lowered:
+        key = re.search(r"\b([A-Z][A-Z0-9]+-\d+)\b", text)
+        body = text.split(":", 1)[1].strip() if ":" in text else "Looking into it."
+        return "comment_on_issue", {"key": key.group(1) if key else "OPS-1", "text": body}
+    if "issue" in lowered or "jira" in lowered:
+        return "my_issues", {}
+    return None
+
+
+tracker: MatrixAgent[None] = MatrixAgent(
+    localpart="tracker",
+    display_name="Tracker",
+    description="Works with Jira as you: connect your Jira account in your profile.",
+    model=MODEL or scripted(tracker_route, TRACKER_HELP),
+    instructions="You help people with their Jira issues, using your tools. Be brief.",
+    connections=["jira"],  # people connect Jira before it answers them
+)
+
+
+@tracker.tool
+async def my_issues(ctx: RunContext[AgentContext[None]]) -> str:
+    """The Jira issues assigned to me that aren't resolved."""
+    jira = await ctx.deps.connection("jira")  # with the asker's own token
+    resp = await jira.get(
+        "/rest/api/2/search",
+        params={"jql": "assignee = currentUser() AND resolution = Unresolved"},
+    )
+    resp.raise_for_status()
+    issues = resp.json().get("issues", [])
+    if not issues:
+        return "You have no open issues."
+    return "Your open issues:\n" + "\n".join(
+        f"{i['key']}: {i['fields']['summary']}" for i in issues
+    )
+
+
+@tracker.tool(requires_approval=True)  # type: ignore[untyped-decorator]
+async def comment_on_issue(ctx: RunContext[AgentContext[None]], key: str, text: str) -> str:
+    """Comment on a Jira issue, as me."""
+    jira = await ctx.deps.connection("jira")
+    resp = await jira.post(f"/rest/api/2/issue/{key}/comment", json={"body": text})
+    resp.raise_for_status()
+    return f"Commented on {key} as {jira.account_name or 'you'}."
+
+
 # --- the host app ---------------------------------------------------------------------
 
 settings = Settings()
@@ -219,6 +281,8 @@ matrix.agents.register(helpdesk)  # before the app starts (before or after insta
 matrix.agents.register(echo)
 if settings.agents.has_credentials_key:
     matrix.agents.register(writer)
+if any(s.id == "jira" for s in settings.agents.connections):
+    matrix.agents.register(tracker)
 
 app = FastAPI(title="fast-chat-server demo", docs_url=None, redoc_url=None)
 matrix.install(app, client_prefix=CLIENT_PREFIX)

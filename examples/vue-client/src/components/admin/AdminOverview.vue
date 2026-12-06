@@ -55,6 +55,14 @@ onMounted(load);
             (an agent can override this).
           </td>
         </tr>
+        <tr v-if="info.agents?.connections?.length">
+          <th>Connections</th>
+          <td>
+            <span v-for="(s, i) in info.agents.connections" :key="s.id">
+              {{ i ? " · " : "" }}{{ s.name }}: {{ s.users }} {{ s.users === 1 ? "person" : "people" }} connected
+            </span>
+          </td>
+        </tr>
       </tbody>
     </table>
     <button class="refresh" @click="load">Refresh</button>

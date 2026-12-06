@@ -8,11 +8,12 @@
 import { chromium } from "playwright";
 import { existsSync } from "node:fs";
 import { aiProvider } from "./ai-provider.mjs";
+import { connections } from "./connections.mjs";
 import { federation } from "./federation.mjs";
 import { CLIENT_DIST, RESULTS, Session, startServers, stopServers } from "./harness.mjs";
 import { singleServer } from "./single-server.mjs";
 
-const scenarios = { "single server": singleServer, federation, "own AI provider": aiProvider };
+const scenarios = { "single server": singleServer, federation, "own AI provider": aiProvider, connections };
 
 if (!existsSync(CLIENT_DIST)) {
   console.error("Build the client first: npm run build");

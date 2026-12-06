@@ -171,11 +171,12 @@ optional mTLS between department servers for networks that require it.
 
 ### Connections to company services (agents acting as the person who asks)
 
-**Today:** the server side is done (step 1 below, in `services/connections.py`
-and [agents.md](agents.md#connections-to-company-services)): the settings, the
+**Today:** the server side and the web client are done (steps 1 and 2 below;
+see [agents.md](agents.md#connections-to-company-services)): the settings, the
 account API, `ctx.deps.connection()`, the gate and notices, approvals by the
-requester, and the admin API. People can only connect through the API: the web
-client doesn't offer it yet.
+requester, and the admin API, and in the web client a Connections section in
+the profile, Connect buttons, requester-only approval cards and the admin view.
+The demo has a Tracker agent that works with Jira this way.
 
 **Done looks like:** people connect their own accounts on company services
 (self-hosted GitLab, Jira, Confluence, or any service that takes a token), and
@@ -204,8 +205,8 @@ Plan, one PR each against main:
 1. ~~Server side: settings, encrypted storage, the account API, token checks,
    `ctx.deps.connection()`, the `connections=[...]` gate and notices, refused
    tokens, approvals by the token's owner, admin view and removal.~~ Done.
-2. Web client: a Connections section in the profile, the gate and Connect
-   buttons, the admin view.
+2. ~~Web client: a Connections section in the profile, the gate and Connect
+   buttons, the admin view.~~ Done.
 3. Docs and an example: a tool author's guide with example GitLab, Jira and
    Confluence tools, a getting-started stage, notes for corporate networks
    (internal certificates, `NO_PROXY`, token expiry).

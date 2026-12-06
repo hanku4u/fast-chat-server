@@ -17,7 +17,11 @@ const myLevel = computed(() => {
   track();
   return powerLevel(props.room, c.getUserId()!);
 });
-const canApprove = computed(() => myLevel.value >= needed.value);
+/** Tools that act as the requester (their connections): only they may approve. */
+const requesterOnly = computed(() => approval.value.approval_by === "requester");
+const isRequester = computed(() => approval.value.requester === c.getUserId());
+const canApprove = computed(() => (requesterOnly.value ? isRequester.value : myLevel.value >= needed.value));
+const canDeny = computed(() => isRequester.value || myLevel.value >= needed.value);
 const decisions = computed(() =>
   props.item.reactions.filter((r) => [approval.value.approve_key, approval.value.deny_key].includes(r.key)),
 );
@@ -61,8 +65,17 @@ async function decide(key: string): Promise<void> {
       <button class="primary" :disabled="busy || !canApprove" @click="decide(approval.approve_key)">
         {{ approval.approve_key }} Approve
       </button>
-      <button class="danger" :disabled="busy" @click="decide(approval.deny_key)">{{ approval.deny_key }} Deny</button>
-      <span class="small muted">
+      <button class="danger" :disabled="busy || !canDeny" @click="decide(approval.deny_key)">
+        {{ approval.deny_key }} Deny
+      </button>
+      <span v-if="requesterOnly" class="small muted">
+        <template v-if="isRequester">It acts as you, so only you can approve.</template>
+        <template v-else>
+          Only {{ nameOf(room, approval.requester ?? "") }} can approve: it acts as them.
+          <template v-if="canDeny">You can still deny.</template>
+        </template>
+      </span>
+      <span v-else class="small muted">
         Needs power level {{ needed }} (you have {{ myLevel }}).
         <template v-if="!canApprove">The person who asked can still deny.</template>
       </span>

@@ -184,11 +184,12 @@ unless `node` is installed and `npm ci` has been run in `tests/e2e/js`.
 
 `examples/vue-client/tests/run.mjs` starts the mock GitLab and two demo servers
 (`examples/demo/server.py`, SQLite, federating with each other) as processes,
-then drives the built client in Chromium through three scenarios: one server
+then drives the built client in Chromium through four scenarios: one server
 (messaging, media, agents with tool approval, admin console), federation
 (cross-server invite, history before the join, an agent answering a remote
-user), and an agent on people's own AI providers (against a fake
-OpenAI-compatible server the harness runs). Run them with `npm run build && npm run test:browser` in
+user), an agent on people's own AI providers (against a fake
+OpenAI-compatible server the harness runs), and an agent that works with a
+company service as the person who asks (against a fake Jira). Run them with `npm run build && npm run test:browser` in
 `examples/vue-client`; see its README for options.
 
 ## Writing tests

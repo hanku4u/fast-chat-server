@@ -48,6 +48,10 @@ export interface AgentInfo {
   commands: string[];
   reply_mode: string;
   tools: { name: string; description?: string; requires_approval: boolean }[];
+  /** Company services it works with as me: I must have connected them. */
+  connections?: { id: string; name: string; connected: boolean }[];
+  /** "requester": only the person who asked can approve its tool calls. */
+  approval_by?: "power_level" | "requester";
 }
 
 export interface AgentCatalogue {
@@ -120,6 +124,63 @@ export const llm = {
     call<{ models: string[] }>(`${LLM}/models`, { method: "POST", body: JSON.stringify(choice) }),
 };
 
+// --- the caller's connections to company services ----------------------------------------
+
+export interface ConnectionInfo {
+  service: string;
+  /** The user name sent with the token (services with basic auth). */
+  username: string | null;
+  /** Who the service says the token belongs to. */
+  account_name: string | null;
+  /** "refused": the service rejected the token (expired or revoked). */
+  status: "ok" | "refused";
+  usable: boolean;
+  /** The token's last four characters (the token itself is never returned). */
+  token_hint?: string | null;
+  created_ts: number;
+  updated_ts: number;
+}
+
+export interface ConnectionService {
+  id: string;
+  name: string;
+  kind: string;
+  base_url: string;
+  needs_username: boolean;
+  /** Whether the server checks tokens with the service when saving them. */
+  checks_token: boolean;
+  /** Where to create a token. */
+  token_url: string | null;
+  connection: ConnectionInfo | null;
+}
+
+export interface ConnectionsAccount {
+  available: boolean;
+  services: ConnectionService[];
+}
+
+const CONNECTIONS = "/_fcs/v1/account/connections";
+
+export const connections = {
+  /** null on servers without agents. */
+  async get(): Promise<ConnectionsAccount | null> {
+    try {
+      return await call<ConnectionsAccount>(CONNECTIONS);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return null;
+      throw e;
+    }
+  },
+  /** Leave token out to check the saved one again. */
+  save: (serviceId: string, body: { token?: string; username?: string }) =>
+    call<{ connection: ConnectionInfo }>(`${CONNECTIONS}/${enc(serviceId)}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  remove: (serviceId: string) =>
+    call<{ removed: boolean }>(`${CONNECTIONS}/${enc(serviceId)}`, { method: "DELETE" }),
+};
+
 export const PROVIDER_LABELS: Record<LlmProviderKind, string> = {
   openai: "OpenAI",
   openai_compatible: "Self-hosted (OpenAI-compatible)",
@@ -189,6 +250,8 @@ export interface AdminServer {
     credentials: "server" | "user";
     own_providers_available: boolean;
     users_with_provider: number;
+    /** Configured company services and how many people connected each. */
+    connections?: { id: string; name: string; users: number }[];
   };
 }
 
@@ -209,6 +272,8 @@ export interface AdminUserDetails extends AdminUser {
   rooms: Record<string, string>;
   /** The AI provider they set up for agents (never the key). */
   llm_provider?: Omit<LlmProviderInfo, "api_key_hint"> | null;
+  /** Their connections to company services (never the tokens). */
+  connections?: (Omit<ConnectionInfo, "token_hint"> & { name: string })[];
 }
 
 export interface AdminRoom {
@@ -297,6 +362,8 @@ export const admin = {
     post(`/users/${enc(userId)}/password`, { password, logout_devices: logoutDevices }),
   setAdmin: (userId: string, on: boolean) => post(`/users/${enc(userId)}/admin`, { admin: on }),
   removeLlmProvider: (userId: string) => call(`${ADMIN}/users/${enc(userId)}/llm`, { method: "DELETE" }),
+  removeConnection: (userId: string, serviceId: string) =>
+    call(`${ADMIN}/users/${enc(userId)}/connections/${enc(serviceId)}`, { method: "DELETE" }),
   logoutUser: (userId: string) => post<{ revoked_tokens: number }>(`/users/${enc(userId)}/logout`),
   rooms: (p: { search?: string; from?: number; limit?: number }) =>
     call<{ rooms: AdminRoom[] } & Page>(`${ADMIN}/rooms${query(p)}`),

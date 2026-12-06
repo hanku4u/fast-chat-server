@@ -46,14 +46,20 @@ federating servers and scripted agents.
   - Agents that run on your own AI provider (`credentials: "user"` in the catalogue): until you set one up, a
     direct chat with one shows a "Set up AI provider" banner instead of the message box, group rooms with one
     show a dismissible hint, and the agent's "needs_provider" notice gets a button.
+  - Agents that work with company services as you (`connections` in the catalogue): the same, with a
+    "Connect Jira" (or GitLab, ...) button that opens the Connections section of your profile at that
+    service. On their approval cards (`approval_by: "requester"`) only the person who asked can approve,
+    since the tool acts as them; others with the power level can still deny.
 - **Profile:** display name, avatar, theme, password and your devices, and an *AI provider* section
   (`/_fcs/v1/account/llm`): OpenAI or a self-hosted OpenAI-compatible server the admin allowed, your API key
   (shown only by its last four characters once saved), a model picked from the provider's list, and what
-  agents used on it in the last 30 days.
+  agents used on it in the last 30 days. A *Connections* section (`/_fcs/v1/account/connections`) lists
+  the company services the server offers: paste a personal access token, see who the service says you are
+  ("Connected as …") and the token's last four characters, check it again, replace it or disconnect.
 - **Server admin** (`/_fcs/admin/v1`, shown to server admins):
   - An overview, plus users, rooms, media, federation destinations and the audit log.
   - Actions on each: deactivate a user, shut down a room, quarantine media, retry federation, remove a
-    user's AI provider key.
+    user's AI provider key or connections. The overview counts who connected each service.
 
 ## Develop
 
@@ -107,6 +113,7 @@ in Chromium:
 - `tests/single-server.mjs`: rooms, invites, typing, reactions, replies, edits, threads, an image, deletion, a helpdesk DM with tool approval, an agent in a group room, and the admin console.
 - `tests/federation.mjs`: an invite across servers, history from before the join, messages and reactions both ways, an agent on one server answering a user on the other, and the federation admin page.
 - `tests/ai-provider.mjs`: the Writer agent on eng runs on each person's own AI provider. Bob can't message it until he sets up a provider (a fake OpenAI-compatible server the harness runs), then it answers on his model and key; Alice, without one, gets the notice in a group room; the admin sees Bob's provider (without the key) and removes it.
+- `tests/connections.mjs`: the Tracker agent on eng works with a fake Jira the harness runs. Bob can't message it until he connects Jira (a wrong token is refused first); then it reads his issues with his token, and comments as him once he approves. In a group room Alice, who hasn't connected, gets the hint and the notice's button, and can't approve what Tracker does as Bob; the admin sees Bob's connection (without the token) and removes it.
 
 A scenario fails on any page error or unexpected HTTP error. Failures leave
 screenshots and server logs in `test-results/`; `SCREENSHOTS=1` saves a
