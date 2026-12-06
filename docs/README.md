@@ -9,7 +9,7 @@ please fix the page.
 
 | Page | Covers |
 |---|---|
-| [getting-started.md](getting-started.md) | Step by step for people new to running software: install, a chat server, your team, agents, everyone's own AI provider, backups |
+| [getting-started.md](getting-started.md) | Step by step for people new to running software: install, a chat server, your team, agents, everyone's own AI provider, agents in GitLab, Jira and Confluence, backups |
 | [quickstart.md](quickstart.md) | Running the demo, and mounting the server with an agent in your own FastAPI app |
 | [architecture.md](architecture.md) | Layers, `MatrixServer`, mounting with `install()`, lifespan and shutdown, the write path and fan-out, workers |
 | [configuration.md](configuration.md) | Every setting (`FCS_` environment variables), the `fcs` CLI, Docker and Compose |
@@ -17,6 +17,7 @@ please fix the page.
 | [ROADMAP.md](ROADMAP.md) | What is missing or partial, and what to build next |
 | [PLAN.md](PLAN.md) | The original design plan and decisions log (historical) |
 | [frontend-guide.md](frontend-guide.md) | For frontend teams: matrix-js-sdk with this server |
+| [company-tools.md](company-tools.md) | For tool authors: agent tools for GitLab, Jira, Confluence and other company services, acting with the asker's access; testing them; corporate networks |
 
 ## Modules
 

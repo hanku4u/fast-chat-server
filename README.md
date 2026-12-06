@@ -186,7 +186,9 @@ matrix.agents.register(helpdesk)  # before the app starts (before or after insta
   people connect their own accounts with a personal access token, and your tools
   call `await ctx.deps.connection("jira")` for an HTTP client with the asker's
   token. Tool calls that act as someone need their own approval. See
-  [`docs/agents.md`](docs/agents.md#connections-to-company-services).
+  [`docs/agents.md`](docs/agents.md#connections-to-company-services), the
+  [guide to writing such tools](docs/company-tools.md), and example GitLab, Jira
+  and Confluence tools in [`examples/company_tools`](examples/company_tools).
 - Test agents without an LLM using Pydantic AI's `TestModel` or `FunctionModel`
   and `fast_chat_server.testing.harness.TestHomeserver(agents=[...])`, as in
   `tests/integration/test_agents.py`.

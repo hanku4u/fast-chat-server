@@ -99,6 +99,7 @@ include = [
     "/src",
     "/tests",
     "/docs",
+    "/examples/company_tools",  # tested by tests/integration/test_example_company_tools.py
     "/README.md",
     "/LICENSE",
     "/pyproject.toml",
