@@ -278,8 +278,10 @@ Runs a standalone server with uvicorn (needs the `server` extra).
 It serves `MatrixServer.asgi_app`, which mounts every path at the root with no
 client prefix (the client API is at `/_matrix/client`), and the bundled web
 client at `/` when the package has it (`web_client`). uvicorn runs with
-`proxy_headers=True` and `timeout_graceful_shutdown=5`, so long-polling `/sync`
-requests don't delay shutdown for their full timeout.
+`proxy_headers=True` and `timeout_graceful_shutdown=5`, so requests still running
+at shutdown can hold it up for 5 seconds at most. (Long-polling `/sync` requests
+don't: they end as soon as the process gets SIGINT or SIGTERM, see
+[architecture.md](architecture.md#serving-install-vs-asgi_app).)
 
 `fcs run` always runs one process; there is no `--workers` option. To run
 several workers, run several `fcs run` processes (or your own uvicorn/gunicorn

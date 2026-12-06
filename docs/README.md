@@ -11,7 +11,7 @@ please fix the page.
 |---|---|
 | [getting-started.md](getting-started.md) | Step by step for people new to running software: install, a chat server, your team, agents, everyone's own AI provider, backups |
 | [quickstart.md](quickstart.md) | Running the demo, and mounting the server with an agent in your own FastAPI app |
-| [architecture.md](architecture.md) | Layers, `MatrixServer`, mounting with `install()`, lifespan, the write path and fan-out, workers |
+| [architecture.md](architecture.md) | Layers, `MatrixServer`, mounting with `install()`, lifespan and shutdown, the write path and fan-out, workers |
 | [configuration.md](configuration.md) | Every setting (`FCS_` environment variables), the `fcs` CLI, Docker and Compose |
 | [releasing.md](releasing.md) | Packaging, publishing to PyPI with GitHub Actions, and making a release |
 | [ROADMAP.md](ROADMAP.md) | What is missing or partial, and what to build next |
@@ -28,9 +28,9 @@ please fix the page.
 | [authentication.md](authentication.md) | `services/sso.py`, `services/auth.py`, `api/client/auth.py`: GitLab SSO, groups, tokens, devices |
 | [events-and-state.md](events-and-state.md) | `services/events.py`, `state.py`, `serialize.py`, `notifier.py`: the event pipeline and state storage |
 | [client-api.md](client-api.md) | `api/client/`, `services/rooms.py`, `sync.py`, `ephemeral.py`: the Client-Server API |
-| [media.md](media.md) | `services/media.py`, `api/media.py`: uploads and downloads |
+| [media.md](media.md) | `services/media.py`, `services/remote_media.py`, `media_store/`, `api/media.py`: uploads and downloads, local and S3 storage, media from other servers |
 | [federation.md](federation.md) | `federation/`, `api/federation/`, `api/keys.py`: the Server-Server API |
-| [agents.md](agents.md) | `agents/`: Pydantic AI agents as Matrix users |
+| [agents.md](agents.md) | `agents/`, `services/llm_providers.py`: Pydantic AI agents as Matrix users, on the server's model or each person's own provider |
 | [admin.md](admin.md) | `services/admin.py`, `api/admin.py`: the admin API |
 | [observability.md](observability.md) | `observability.py`, `api/metrics.py`: Prometheus metrics and OpenTelemetry tracing |
 | [testing.md](testing.md) | `testing/`, `tests/`: the harness, mock GitLab, backends, CI |

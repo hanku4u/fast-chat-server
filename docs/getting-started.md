@@ -314,8 +314,8 @@ uv run uvicorn app:app --port 8008 --timeout-graceful-shutdown 5
 ```
 
 `app:app` means "the `app` in `app.py`". (`--timeout-graceful-shutdown 5` makes
-Ctrl+C stop it within 5 seconds; add `--host 0.0.0.0` for your team, as in stage
-4.) **From now on, start the server this way**, not with `fcs run`.
+sure Ctrl+C never waits more than 5 seconds for unfinished work, such as an agent
+still answering; add `--host 0.0.0.0` for your team, as in stage 4.) **From now on, start the server this way**, not with `fcs run`.
 
 Reload http://localhost:8008. **Helper** appears in the sidebar under
 *Agents*. Click it and ask a question: it answers in a few seconds, and its
@@ -500,7 +500,7 @@ Everything the server knows is in the project folder:
 | **Check and list models** fails, or the server you want isn't in the list | The server list comes only from `FCS_AGENTS__ALLOWED_BASE_URLS`. Add the address exactly as `http://ADDRESS:11434/v1`, `source env.sh`, restart, reload the page. Check you can open `ADDRESS:11434/v1/models` from the chat server's machine. |
 | *"Your saved settings can't be used any more"* | The credentials key changed, or the server was removed from the allowed list. Enter the key again and save. |
 | The model answers with an error, or nothing | It may be an embedding model (`embed` in the name), or a `cloud` model on an Ollama that isn't signed in. Pick another model. |
-| Ctrl+C takes 30 seconds | Add `--timeout-graceful-shutdown 5` to the `uvicorn` command. |
+| Ctrl+C takes a long time to stop the server | Add `--timeout-graceful-shutdown 5` to the `uvicorn` command. |
 
 ## Where to go next
 

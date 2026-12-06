@@ -151,8 +151,9 @@ fcs mock-oidc --port 9000
 uvicorn app:app --port 8008 --timeout-graceful-shutdown 5
 ```
 
-(`--timeout-graceful-shutdown` stops open `/sync` long-polls from holding up
-Ctrl+C for 30 seconds; `fcs run` sets it for you.)
+(On Ctrl+C the server ends open `/sync` long-polls at once, so shutdown is quick;
+`--timeout-graceful-shutdown` caps how long anything else still running may
+hold it up. `fcs run` sets it for you.)
 
 Check it answers:
 

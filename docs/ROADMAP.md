@@ -90,17 +90,6 @@ OWASP ASVS basics, issues fixed, and dependency scanning (for example
 
 ## Priority 2: correctness and completeness gaps
 
-### Remote media over federation
-
-**Today:** `MediaService.get` (`services/media.py`) returns 404 ("Remote media
-is not supported") for any media whose server name is not ours. Images and
-files posted on another department's server cannot be opened by local users.
-
-**Done looks like:** fetch from the origin through the authenticated federation
-media endpoints (`/_matrix/federation/v1/media/download`), cache on disk with
-the local store, serve our own media on the same federation endpoints, respect
-size limits and quarantine.
-
 ### History visibility
 
 **Today:** every room behaves as `history_visibility: shared`
@@ -242,7 +231,7 @@ power levels, and inviting members.
 
 - Purge room history and delete rooms entirely (shutdown currently blocks the
   room and removes local members, but keeps its events).
-- Edit a user's display name, avatar and admin flag from the API.
+- Edit a user's display name and avatar from the API.
 - Reports (`POST /rooms/{roomId}/report/{eventId}`) and a review queue.
 
 ## Deferred unless a frontend team needs it
