@@ -66,11 +66,11 @@ class S3Store(MediaStore):
                 try:
                     from aiobotocore.config import AioConfig
                     from aiobotocore.session import get_session
-                except ImportError:
+                except ImportError as exc:
                     raise RuntimeError(
                         "media.backend is s3, which needs the s3 extra: "
-                        "pip install 'fast-chat-server[s3]'"
-                    ) from None
+                        f"pip install 'fast-chat-server[s3]' ({exc})"
+                    ) from exc
                 s = self.settings
                 config = AioConfig(
                     s3={"addressing_style": "path" if s.force_path_style else "auto"},
