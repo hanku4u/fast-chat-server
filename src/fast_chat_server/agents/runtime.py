@@ -32,6 +32,7 @@ from pydantic_ai.messages import ModelMessagesTypeAdapter
 from sqlalchemy import delete, select, update
 
 from fast_chat_server.agents.agent import MatrixAgent
+from fast_chat_server.agents.artifacts import parse_artifact
 from fast_chat_server.agents.context import AgentContext, RoomHandle
 from fast_chat_server.agents.documents import documents_context, referenced_artifacts
 from fast_chat_server.agents.formatting import markdown_content
@@ -225,6 +226,10 @@ class AgentRuntime:
             event_type == "m.room.message" and self._reply_target(event) is not None
         )
         if is_response and await self._maybe_handle_approval(event):
+            return
+        if parse_artifact(event) is not None:
+            # A document version (someone saving an edit) isn't a request: agents
+            # see it in the history and their instructions when next asked.
             return
 
         async with self.server.db.read() as session:

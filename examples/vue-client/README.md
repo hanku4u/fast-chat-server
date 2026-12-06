@@ -16,6 +16,7 @@ federating servers and scripted agents.
   - Text with `@mention` autocomplete (`m.mentions`), `/me`, replies, threads, edits (↑ edits your last message), deletion, reactions.
   - Formatted messages (`formatted_body`, such as agents' Markdown answers: headings, lists, tables, code, links), sanitized with DOMPurify.
   - Image and file uploads (button, paste or drop), and downloads; files' captions are shown with them.
+  - Documents (artifacts, `fcs.artifact`) that agents write show as cards. A card opens the document in a panel beside the chat: Markdown rendered (sanitized, no raw HTML or images) or as source, plain text, CSV as a table. The panel has the document's versions (it follows the latest; older ones show a notice) and a download.
   - Failed sends can be retried or discarded.
 - **Live state:** typing notices, read receipts, unread counts, back-pagination
   (including history from before you joined a room on another server).
@@ -86,6 +87,7 @@ Without `VITE_HOMESERVER_URL`, the client asks its own origin for `config.json`
 | `src/lib/timeline.ts` | Turns room events into view models. Reactions, edits, threads, replies and approval outcomes are aggregated here, because the server doesn't aggregate relations. |
 | `src/lib/html.ts` | Sanitizing the HTML of formatted messages (DOMPurify): which tags, attributes and links are kept |
 | `src/lib/media.ts` | Uploads, and authenticated downloads shown through `blob:` URLs |
+| `src/lib/artifacts.ts` | Documents: their text, Markdown rendering (markdown-it without raw HTML, then sanitized), CSV parsing |
 | `src/lib/fcs.ts` | The `/_fcs/v1` and `/_fcs/admin/v1` APIs |
 | `src/lib/store.ts` | App state: the open room, panels, dialogs, agents, toasts; shared room actions (leave, delete, mark as read) |
 | `src/lib/theme.ts` | The theme choice, applied as `data-theme` on `<html>` |
@@ -112,7 +114,7 @@ federating with each other. It runs them with `uv run`, so it needs `uv` and
 the Python extras (`uv sync --all-extras`). It then drives the client
 in Chromium:
 
-- `tests/single-server.mjs`: rooms, invites, typing, reactions, replies, edits, threads, an image, deletion, a helpdesk DM with tool approval, a Markdown table, a CSV the agent sends (downloaded) and a document it shares, sanitizing of formatted messages (scripts, handlers, images, `javascript:` links), an agent in a group room, and the admin console.
+- `tests/single-server.mjs`: rooms, invites, typing, reactions, replies, edits, threads, an image, deletion, a helpdesk DM with tool approval, a Markdown table, a CSV the agent sends (downloaded), documents in the panel (rendering, source, download, versions, sanitizing, a CSV table), sanitizing of formatted messages (scripts, handlers, images, `javascript:` links), an agent in a group room, and the admin console.
 - `tests/federation.mjs`: an invite across servers, history from before the join, messages and reactions both ways, an agent on one server answering a user on the other, and the federation admin page.
 - `tests/ai-provider.mjs`: the Writer agent on eng runs on each person's own AI provider. Bob can't message it until he sets up a provider (a fake OpenAI-compatible server the harness runs), then it answers on his model and key; Alice, without one, gets the notice in a group room; the admin sees Bob's provider (without the key) and removes it.
 - `tests/connections.mjs`: the Tracker agent on eng works with a fake Jira the harness runs. Bob can't message it until he connects Jira (a wrong token is refused first); then it reads his issues with his token, and comments as him once he approves. In a group room Alice, who hasn't connected, gets the hint and the notice's button, and can't approve what Tracker does as Bob; the admin sees Bob's connection (without the token) and removes it.

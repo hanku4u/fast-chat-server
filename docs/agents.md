@@ -541,6 +541,9 @@ don't know artifacts show a download, and it federates like any file:
   sends the same content with the next `version`). The latest version is the
   newest such message for the `id` in the room; redacted ones don't count.
   Messages with a malformed `fcs.artifact` are ordinary files.
+- A new version never triggers an agent (even in a direct chat, or when its
+  title names the agent): saving an edit isn't a request. The agent sees it in
+  its history and instructions the next time it's asked.
 - Versions the agent sends go where its answer goes and carry `fcs.agent`
   (`status: "file"`).
 

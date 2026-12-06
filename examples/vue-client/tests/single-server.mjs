@@ -119,14 +119,87 @@ export async function singleServer(s, { eng }) {
   }
   await s.screenshot(alice, "04c-agent-file");
 
-  // Documents (artifacts) are file messages too: here, until the panel shows them.
+  // Documents (artifacts): a card in the chat opens the panel beside it.
   await composer.fill("write a ticket report");
   await composer.press("Enter");
-  await alice
-    .locator("article", { hasText: "Ticket report" })
-    .locator("button.file", { hasText: "ticket-report.md" })
-    .waitFor({ timeout: 20000 });
+  const card = alice.locator(".artifact-card", { hasText: "Ticket report" });
+  await card.waitFor({ timeout: 20000 });
   await alice.getByText(/Shared document "Ticket report" \(markdown, id \w+, version 1\)/).waitFor({ timeout: 20000 });
+  await card.locator("button.open").click();
+  const docPanel = alice.locator(".artifact-panel");
+  await docPanel.locator(".md h1", { hasText: "Ticket report" }).waitFor();
+  await docPanel.locator(".md li strong", { hasText: "#101" }).waitFor();
+  await s.screenshot(alice, "04d-artifact-panel");
+  await docPanel.getByRole("button", { name: "Source" }).click();
+  await docPanel.locator("pre.plain", { hasText: "# Ticket report" }).waitFor();
+  await docPanel.getByRole("button", { name: "Preview" }).click();
+  const [doc] = await Promise.all([alice.waitForEvent("download"), docPanel.getByRole("button", { name: "Download" }).click()]);
+  const md = await streamText(await doc.createReadStream());
+  if (doc.suggestedFilename() !== "ticket-report.md" || !md.startsWith("# Ticket report\n")) {
+    throw new Error(`unexpected document download ${doc.suggestedFilename()}: ${md}`);
+  }
+
+  // A new version (as a person's edit will send): the panel follows the latest,
+  // older versions stay a pick away. Its text is sanitized: no raw HTML, no images.
+  await alice.evaluate(async () => {
+    const [key, value] = Object.entries(localStorage).find(([k]) => k.startsWith("fcs.session:"));
+    const base = key.slice("fcs.session:".length);
+    const token = JSON.parse(value).accessToken;
+    const roomId = localStorage.getItem("fcs.room");
+    const msgs = await fetch(`${base}/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/messages?dir=b&limit=50`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }).then((r) => r.json());
+    const meta = msgs.chunk.find((e) => e.content?.["fcs.artifact"]).content["fcs.artifact"];
+    const send = async (text, artifact, txn) => {
+      const up = await fetch(`${base}/_matrix/media/v3/upload?filename=doc`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "text/plain" },
+        body: text,
+      }).then((r) => r.json());
+      await fetch(`${base}/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/send/m.room.message/${txn}`, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          msgtype: "m.file",
+          body: artifact.title,
+          filename: artifact.kind === "csv" ? "costs.csv" : "ticket-report.md",
+          url: up.content_uri,
+          info: { mimetype: artifact.kind === "csv" ? "text/csv" : "text/markdown", size: text.length },
+          "fcs.artifact": artifact,
+        }),
+      });
+    };
+    await send(
+      '# Ticket report\n\nAll fixed. <img src=x onerror="window.pwned=1"><script>window.pwned=1</script> ![logo](https://example.org/logo.png)\n',
+      { ...meta, version: 2 },
+      "doc2",
+    );
+    await send('item,cost\n"Printer, floor 3",120\n"Toner ""XL""",45\n', { id: "costs1", kind: "csv", title: "Costs", version: 1 }, "csv1");
+  });
+  await docPanel.locator(".md p", { hasText: "All fixed." }).waitFor({ timeout: 10000 });
+  await docPanel.locator("select").locator("option", { hasText: "2 (latest)" }).waitFor({ state: "attached" });
+  const docHtml = await docPanel.locator(".md").evaluate((el) => ({
+    html: el.innerHTML,
+    pwned: window.pwned,
+    bad: el.querySelectorAll("script, img, [onerror]").length,
+  }));
+  if (docHtml.pwned || docHtml.bad || !docHtml.html.includes("&lt;script&gt;")) {
+    throw new Error(`unsafe document rendering: ${docHtml.html}`);
+  }
+  await docPanel.locator("select").selectOption("1");
+  await docPanel.getByText("You're looking at an older version.").waitFor();
+  await docPanel.locator(".md li strong", { hasText: "#101" }).waitFor();
+  await docPanel.getByRole("button", { name: /Show the latest \(version 2\)/ }).click();
+  await docPanel.locator(".md p", { hasText: "All fixed." }).waitFor();
+
+  // A CSV document is a table.
+  await alice.locator(".artifact-card", { hasText: "Costs" }).locator("button.open").click();
+  await docPanel.locator("th", { hasText: "cost" }).waitFor();
+  await docPanel.locator("td", { hasText: "Printer, floor 3" }).waitFor();
+  await docPanel.locator("td", { hasText: 'Toner "XL"' }).waitFor();
+  await s.screenshot(alice, "04e-artifact-csv");
+  await docPanel.getByRole("button", { name: "Close document" }).click();
+  await docPanel.waitFor({ state: "detached" });
 
   // Formatted text from the network is sanitized: no scripts, handlers, images,
   // styles or javascript: links, and reply fallbacks are dropped.

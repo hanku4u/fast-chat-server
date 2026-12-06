@@ -23,7 +23,13 @@ export async function aiProvider(s, { eng }) {
   await dialog.getByLabel(/API key/).fill("fake-key-4321");
   await dialog.getByRole("button", { name: "Check and list models" }).click();
   await dialog.getByText("Connected: 2 models available.").waitFor({ timeout: 15000 });
-  if ((await dialog.getByLabel("Model").inputValue()) !== "fake-large") throw new Error("the first model should be chosen");
+  // The listed models are a drop-down: all of them, the first chosen.
+  const modelSelect = dialog.getByLabel("Model", { exact: true });
+  if ((await modelSelect.inputValue()) !== "fake-large") throw new Error("the first model should be chosen");
+  const listed = await modelSelect.locator("option").allTextContents();
+  if (listed.length !== 3 || !listed.includes("fake-small")) throw new Error(`models listed: ${listed}`);
+  await modelSelect.selectOption("fake-small");
+  await modelSelect.selectOption("fake-large");
   await dialog.getByRole("button", { name: "Save AI provider" }).click();
   await dialog.getByText(/Agents answer you with fake-large on 127\.0\.0\.1:\d+, key ending in 4321/).waitFor();
   await s.screenshot(bob, "15-ai-provider-settings");
