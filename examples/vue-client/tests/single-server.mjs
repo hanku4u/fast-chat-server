@@ -162,6 +162,27 @@ export async function singleServer(s, { eng }) {
   await s.screenshot(temp, "05c-temporary-user");
   await ctx.close();
 
+  // Password accounts: sign up from the login page, sign out, sign back in.
+  const pwCtx = await s.browser.newContext({ viewport: { width: 1400, height: 860 } });
+  const grace = await pwCtx.newPage();
+  await grace.goto(eng);
+  await grace.getByRole("button", { name: "Create an account" }).click();
+  await grace.getByLabel("User name").fill("Grace");
+  await grace.getByLabel("Password", { exact: true }).fill("grace password");
+  await grace.getByLabel("Confirm password").fill("grace password");
+  await grace.getByRole("button", { name: "Create account" }).click();
+  await grace.getByText("Rooms", { exact: true }).waitFor({ timeout: 20000 });
+  if ((await grace.locator(".me-id").innerText()) !== "@grace:eng.localhost") throw new Error("unexpected user ID");
+  await grace.getByRole("button", { name: "Sign out" }).click();
+  await grace.getByLabel("User name").fill("grace");
+  await grace.getByLabel("Password").fill("not her password");
+  await grace.getByRole("button", { name: "Sign in", exact: true }).click();
+  await grace.getByText("Invalid user name or password").waitFor();
+  await grace.getByLabel("Password").fill("grace password");
+  await grace.getByRole("button", { name: "Sign in", exact: true }).click();
+  await grace.getByText("Rooms", { exact: true }).waitFor({ timeout: 20000 });
+  await pwCtx.close();
+
   // The admin console.
   const admin = await s.login(eng, "admin", "Chat Admin");
   await admin.getByText("Server admin").click();

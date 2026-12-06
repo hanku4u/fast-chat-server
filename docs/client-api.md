@@ -83,18 +83,21 @@ token is required.
 | GET | `/.well-known/matrix/server` | no | `m.server` = `federation.public_host` or `<server_name>:443` |
 | GET | `/versions` | no | `settings.spec_versions` (default `v1.1` to `v1.12`), empty `unstable_features` |
 | GET | `/v3/capabilities` | yes | Room versions (10 and 11 stable, 1 to 9 unstable), password/3PID/login-token changes disabled, display name and avatar changes enabled |
-| GET | `{prefix}/_fcs/v1/server` | no | Server name, version, base URL, federation mode, encryption, SSO, default room version |
+| GET | `{prefix}/_fcs/v1/server` | no | Server name, version, base URL, federation mode, encryption, SSO, `dev_login`, `password_login`, `registration`, `password_min_length`, default room version |
+| GET | `{prefix}/_fcs/v1/account` | yes | The caller's `user_id`, `admin`, `has_password` and `identity_providers` (e.g. `["gitlab"]`) |
 | GET | `{prefix}/_fcs/v1/agents` | yes | Agent catalogue; only when the agents runtime is used (`agents/api.py`) |
 
 ### Login and session (`api/client/auth.py`)
 
 | Method | Path | Auth | Notes |
 |---|---|---|---|
-| GET | `/v3/login` | no | Flows: `m.login.sso` (GitLab) if SSO is configured, always `m.login.token` |
+| GET | `/v3/login` | no | Flows: `m.login.password` if `auth.password_login`, `m.login.sso` (GitLab) if SSO is configured, always `m.login.token` |
 | GET | `/v3/login/sso/redirect`, `/v3/login/sso/redirect/{idpId}` | no | 302 to GitLab; `redirectUrl` must match `auth.sso_redirect_allowlist`; only idp `gitlab` |
 | GET | `{prefix}/_fcs/v1/sso/callback` | no | OIDC callback; checks GitLab groups, provisions the user, 302 to `redirectUrl?loginToken=...` |
-| POST | `/v3/login` | no | Only `m.login.token`. Issues access token (and refresh token if `refresh_token: true`); adds `home_server` and `well_known` |
-| POST | `/v3/register` | no | Only with `auth.dev_login` (local development): user-interactive auth with one `m.login.dummy` stage, then a new temporary user with a random name and its tokens. `username` and `password` are ignored; `kind=guest` is 403 `M_GUEST_ACCESS_FORBIDDEN`. Otherwise 403 `M_FORBIDDEN` |
+| POST | `/v3/login` | no | `m.login.token`, and `m.login.password` (with `identifier` `m.id.user` or the older `user`) when `auth.password_login` is on. Issues access token (and refresh token if `refresh_token: true`); adds `home_server` and `well_known`. Wrong password or unknown user: 403; too many failures for a name: 429 `M_LIMIT_EXCEEDED` |
+| POST | `/v3/register` | no | User-interactive auth with one `m.login.dummy` stage. With `auth.password_login` and `auth.registration = "open"`: a user with the `username` and `password` given (`M_USER_IN_USE`, `M_INVALID_USERNAME`, `M_WEAK_PASSWORD`). With `auth.dev_login` (local development) and no `username`: a temporary user with a random name. Then its tokens (none with `inhibit_login`). `kind=guest` is 403 `M_GUEST_ACCESS_FORBIDDEN`; with neither setting, 403 `M_FORBIDDEN` |
+| GET | `/v3/register/available` | no | `?username=`: `{"available": true}`, or 400 `M_USER_IN_USE` / `M_INVALID_USERNAME`. Only with open registration |
+| POST | `/v3/account/password` | yes | `auth.password_login` only. User-interactive auth with one `m.login.password` stage (the current password); `new_password`; `logout_devices` (default true) signs out the other devices |
 | POST | `/v3/refresh` | no | Rotates the refresh token. Reusing a consumed refresh token deletes all tokens of that device (401) |
 | POST | `/v3/logout` | yes | Deletes the current device and its tokens |
 | POST | `/v3/logout/all` | yes | Deletes all access and refresh tokens of the user |

@@ -10,10 +10,14 @@ store or leak.
 
 | File | Contents |
 |---|---|
-| Wheel (`fast_chat_server-X.Y.Z-py3-none-any.whl`) | The `fast_chat_server` package: code, Alembic migrations, `py.typed`, and the `fcs` command |
-| Source distribution (`fast_chat_server-X.Y.Z.tar.gz`) | `src/`, `tests/`, `docs/`, `README.md`, `LICENSE` and `pyproject.toml` |
+| Wheel (`fast_chat_server-X.Y.Z-py3-none-any.whl`) | The `fast_chat_server` package: code, Alembic migrations, `py.typed`, the `fcs` command, and the built web client (`fast_chat_server/web/`) |
+| Source distribution (`fast_chat_server-X.Y.Z.tar.gz`) | `src/` (with the built web client), `tests/`, `docs/`, `README.md`, `LICENSE` and `pyproject.toml` |
 
-The example Vue client and the demo are not in the package. The README shown on
+The web client is the example Vue client (`examples/vue-client`), built by the
+workflow with `npm run build:package` into `src/fast_chat_server/web/`, which is
+git-ignored and shipped as a hatch `artifacts` entry. `fcs run` serves it at `/`.
+A local `uv build` includes it only if you ran `npm run build:package` first. The
+demo (`examples/demo`) is not in the package. The README shown on
 PyPI has its relative links (`docs/quickstart.md`) rewritten to the same files in
 the release's Git tag, by `hatch-fancy-pypi-readme`.
 
@@ -62,8 +66,10 @@ needs a secret in the repository.
    - runs the whole CI suite (`ci.yml`);
    - checks that the tag matches `__version__`, and stops if it doesn't;
    - builds the wheel and sdist and runs `twine check --strict` on them;
-   - installs the wheel in a clean Python 3.11 environment and starts a server
-     with `fcs run`;
+   - builds the web client into the package and checks it's in the wheel;
+   - installs the wheel in a clean Python 3.11 environment, creates a password
+     user with `fcs user add`, starts `fcs run`, and checks the web client is
+     served and the user can sign in;
    - publishes to PyPI (after approval, if the `pypi` environment asks for it);
    - creates a GitHub release with the two files and generated notes (marked as
      a pre-release for `a`, `b` and `rc` versions).
@@ -88,6 +94,7 @@ README's links point at a tag that doesn't exist.
 ## Building locally
 
 ```bash
+(cd examples/vue-client && npm ci && npm run build:package)   # optional: the web client
 uv build                       # dist/*.whl and dist/*.tar.gz
 uvx twine check --strict dist/*
 ```

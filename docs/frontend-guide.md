@@ -190,7 +190,8 @@ Mounted next to the client API (`<base_url>/_fcs/v1`):
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /_fcs/v1/server` | server name, version, client base URL, federation mode, SSO and encryption settings, default room version |
+| `GET /_fcs/v1/server` | server name, version, client base URL, federation mode, SSO and encryption settings, which sign-in methods are on (`password_login`, `registration`, `dev_login`), default room version |
+| `GET /_fcs/v1/account` | how the signed-in user signs in: `has_password`, `identity_providers` |
 | `GET /_fcs/v1/agents` | LLM agents on this server (when agents are enabled) |
 | `/_fcs/admin/v1/...` | Server administration, for users in the server's admin groups; see [`admin.md`](admin.md) |
 

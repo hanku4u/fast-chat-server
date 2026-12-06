@@ -48,6 +48,8 @@ environment only.
 | `default_room_version` | `str` | `"11"` | Room version for new rooms. Must be in `CREATABLE_ROOM_VERSIONS` (`"10"`, `"11"`) |
 | `encryption` | `"disabled" \| "allowed"` | `"disabled"` | With `disabled`, sending an `m.room.encryption` event is refused (`403`) |
 | `spec_versions` | `list[str]` | `v1.1` ... `v1.12` | Versions advertised on `/_matrix/client/versions` |
+| `web_client` | `bool` | `True` | The standalone server (`fcs run`, `MatrixServer.asgi_app`) serves the bundled web client at `/`, with `/config.json` telling it where the API is. Only in packages built with the client (the PyPI releases); not used with `install()` |
+| `web_client_brand` | `str \| None` | `None` | The name the web client shows on its login page and title; default `server_name` |
 | `enable_docs` | `bool` | `False` | Serve OpenAPI docs: `/docs` and `/openapi.json` under each mounted sub-app (for example `{prefix}/_matrix/client/docs`). Use **Authorize** in Swagger UI with an access token to try endpoints that need sign-in |
 
 ### Validators
@@ -97,6 +99,11 @@ Allowed methods are `GET, POST, PUT, DELETE, OPTIONS`; allowed headers are
 | `auth.access_token_lifetime_seconds` | `int` | `3600` | Lifetime of access tokens issued together with a refresh token |
 | `auth.non_refreshable_token_lifetime_seconds` | `int \| None` | `604800` (7 days) | Lifetime of access tokens issued without a refresh token; `null`: they never expire |
 | `auth.dev_login` | `bool` | `False` | **Local development only.** Anyone who can reach the server can sign in as a new temporary user with a random name, without credentials (`POST /v3/register` with `m.login.dummy`); the client shows "Continue as a temporary user". Works without GitLab configured. A warning is logged at startup |
+| `auth.password_login` | `bool` | `False` | Sign in with a user name and password (`m.login.password`). Works with or without GitLab. Accounts come from `fcs user add`, the admin API / console, or sign-up (below). See [authentication.md](authentication.md#passwords-authpassword_login) |
+| `auth.registration` | `"admin" \| "open"` | `"admin"` | With `password_login`: `admin` = only admins create accounts; `open` = anyone who can reach the server can sign up from the login page (`POST /v3/register`) |
+| `auth.password_min_length` | `int` | `8` | Minimum length of new passwords (1 to 1024) |
+| `auth.login_attempts_per_window` | `int` | `10` | Failed password attempts for one user name before it's locked (`429 M_LIMIT_EXCEEDED`) until the window ends |
+| `auth.login_attempt_window_seconds` | `int` | `900` | The window for those failed attempts |
 | `auth.gitlab.issuer` | `str \| None` | `None` | OIDC issuer URL |
 | `auth.gitlab.client_id` | `str \| None` | `None` | OAuth application ID. SSO is enabled when `issuer` and `client_id` are set |
 | `auth.gitlab.client_secret` | `SecretStr \| None` | `None` | OAuth secret |
@@ -226,13 +233,32 @@ Runs a standalone server with uvicorn (needs the `server` extra).
 | `--port` | `8008` |
 
 It serves `MatrixServer.asgi_app`, which mounts every path at the root with no
-client prefix (the client API is at `/_matrix/client`). uvicorn runs with
+client prefix (the client API is at `/_matrix/client`), and the bundled web
+client at `/` when the package has it (`web_client`). uvicorn runs with
 `proxy_headers=True` and `timeout_graceful_shutdown=5`, so long-polling `/sync`
 requests don't delay shutdown for their full timeout.
 
 `fcs run` always runs one process; there is no `--workers` option. To run
 several workers, run several `fcs run` processes (or your own uvicorn/gunicorn
 setup) against Postgres and Redis.
+
+### `fcs user ...`
+
+Manage password users (`auth.password_login`) directly in the database, without
+a running server. It reads the same `FCS_*` variables (`FCS_SERVER_NAME`,
+`FCS_DATABASE_URL`) and applies migrations first unless `auto_migrate` is off.
+Use it to create the first admin.
+
+| Command | What it does |
+|---|---|
+| `fcs user add NAME [--admin] [--display-name TEXT] [--password-stdin]` | Creates `@name:server_name` with a password. Fails if the name is taken |
+| `fcs user passwd NAME [--keep-sessions] [--password-stdin]` | Sets a new password and signs the user out everywhere (unless `--keep-sessions`) |
+| `fcs user admin NAME` / `fcs user no-admin NAME` | Grants or removes server admin rights |
+
+The password is asked for twice on the terminal, or read from the first line of
+stdin with `--password-stdin` (for scripts: `echo "$PW" | fcs user add ...`). It
+is never a command-line argument, which would show in the shell history and the
+process list. It has to meet `auth.password_min_length`.
 
 ### `fcs mock-oidc`
 

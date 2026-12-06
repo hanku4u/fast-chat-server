@@ -78,6 +78,84 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _read_password(args: argparse.Namespace, min_length: int) -> str:
+    """From stdin with --password-stdin, otherwise asked for twice (never an argument:
+    it would show in the shell history and the process list)."""
+    import getpass
+
+    if args.password_stdin:
+        password = sys.stdin.readline().rstrip("\r\n")
+    else:
+        password = getpass.getpass("Password: ")
+        if getpass.getpass("Password again: ") != password:
+            raise SystemExit("The passwords don't match")
+    if len(password) < min_length:
+        raise SystemExit(f"The password must be at least {min_length} characters")
+    return password
+
+
+def _cmd_user(args: argparse.Namespace) -> int:
+    from fast_chat_server.errors import MatrixError
+    from fast_chat_server.services import passwords
+    from fast_chat_server.services.auth import delete_all_sessions
+    from fast_chat_server.settings import Settings
+    from fast_chat_server.storage import Database
+    from fast_chat_server.storage.migrate import upgrade_database
+    from fast_chat_server.storage.models import User
+
+    settings = Settings()
+    try:
+        user_id = passwords.user_id_for(args.username, settings.server_name)
+    except MatrixError as exc:
+        raise SystemExit(exc.error) from None
+    if args.user_command in ("add", "passwd"):
+        password_hash = passwords.hash_password(
+            _read_password(args, settings.auth.password_min_length)
+        )
+
+    async def run() -> str:
+        db = Database(settings.database_url)
+        try:
+            if settings.auto_migrate:
+                await upgrade_database(db)
+            async with db.write() as session:
+                if args.user_command == "add":
+                    await passwords.create_password_user(
+                        session,
+                        user_id,
+                        password_hash,
+                        display_name=args.display_name,
+                        is_admin=args.admin,
+                    )
+                    return f"created {user_id}" + (" (server admin)" if args.admin else "")
+                user = await session.get(User, user_id)
+                if user is None:
+                    raise MatrixError(404, "M_NOT_FOUND", f"No user {user_id}")
+                if args.user_command == "passwd":
+                    await passwords.set_password(session, user_id, password_hash)
+                    if not args.keep_sessions:
+                        await delete_all_sessions(session, user_id)
+                    return f"changed the password of {user_id}" + (
+                        "" if args.keep_sessions else " and signed them out everywhere"
+                    )
+                user.is_admin = args.user_command == "admin"
+                return f"{user_id} is {'now' if user.is_admin else 'no longer'} a server admin"
+        finally:
+            await db.close()
+
+    try:
+        print(asyncio.run(run()))
+    except MatrixError as exc:
+        print(exc.error, file=sys.stderr)
+        return 1
+    if not settings.auth.password_login and args.user_command in ("add", "passwd"):
+        print(
+            "Note: password login is off; set FCS_AUTH__PASSWORD_LOGIN=true to use it.",
+            file=sys.stderr,
+        )
+    return 0
+
+
 def _cmd_mock_oidc(args: argparse.Namespace) -> int:
     try:
         import uvicorn
@@ -123,6 +201,29 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--host", default="127.0.0.1")
     run.add_argument("--port", type=int, default=8008)
     run.set_defaults(func=_cmd_run)
+
+    user = sub.add_parser("user", help="manage password users (auth.password_login)")
+    user_sub = user.add_subparsers(dest="user_command", required=True)
+    add = user_sub.add_parser("add", help="create a user with a password")
+    add.add_argument("username", help="the user name (localpart), e.g. alice")
+    add.add_argument("--display-name", help="default: the user name")
+    add.add_argument("--admin", action="store_true", help="make them a server admin")
+    passwd = user_sub.add_parser("passwd", help="set a user's password")
+    passwd.add_argument("username")
+    passwd.add_argument(
+        "--keep-sessions", action="store_true", help="don't sign them out of their devices"
+    )
+    for command in (add, passwd):
+        command.add_argument(
+            "--password-stdin",
+            action="store_true",
+            help="read the password from the first line of stdin instead of asking",
+        )
+    promote = user_sub.add_parser("admin", help="make a user a server admin")
+    promote.add_argument("username")
+    demote = user_sub.add_parser("no-admin", help="remove a user's server admin rights")
+    demote.add_argument("username")
+    user.set_defaults(func=_cmd_user)
 
     mock = sub.add_parser("mock-oidc", help="run a fake GitLab OIDC provider (development only)")
     mock.add_argument("--host", default="127.0.0.1")

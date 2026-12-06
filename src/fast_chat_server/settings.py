@@ -83,6 +83,16 @@ class AuthSettings(BaseModel):
     # new temporary user with a random name, with no credentials (POST /register
     # with m.login.dummy). Never enable this on a shared or public server.
     dev_login: bool = False
+    # Sign in with a user name and password (m.login.password). Works alongside
+    # GitLab SSO, or on its own.
+    password_login: bool = False
+    # Who can create password accounts: "admin" (only admins, with `fcs user add`
+    # or the admin API) or "open" (anyone, from the login page / POST /register).
+    registration: Literal["admin", "open"] = "admin"
+    password_min_length: int = Field(default=8, ge=1, le=1024)
+    # Failed password attempts per user name before it's locked for a while.
+    login_attempts_per_window: int = Field(default=10, ge=1)
+    login_attempt_window_seconds: int = Field(default=15 * 60, ge=1)
 
     @field_validator("sso_redirect_allowlist")
     @classmethod
@@ -161,6 +171,11 @@ class Settings(BaseSettings):
 
     spec_versions: list[str] = Field(default_factory=lambda: list(DEFAULT_SPEC_VERSIONS))
     enable_docs: bool = False
+    # The standalone server (`fcs run`) serves the bundled web client at /. Not used
+    # when the server is mounted into another app with install().
+    web_client: bool = True
+    # The name the web client shows (title, login page); default: server_name.
+    web_client_brand: str | None = None
 
     @field_validator("server_name")
     @classmethod

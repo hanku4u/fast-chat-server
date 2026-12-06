@@ -78,31 +78,102 @@ export function startLogin(): void {
   location.href = anon.getSsoLoginUrl(callbackUrl(), "sso", "gitlab");
 }
 
+const deviceName = () => `Web client (${navigator.platform || "browser"})`;
+
+/** A Matrix error from a fetch() call, with its errcode. */
+export class MatrixHttpError extends Error {
+  constructor(
+    readonly status: number,
+    readonly errcode: string | undefined,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function postAnonymous(path: string, body: unknown): Promise<Record<string, unknown>> {
+  const res = await fetch(`${config.value.homeserverUrl}/_matrix/client/v3${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new MatrixHttpError(res.status, data.errcode, data.error ?? `HTTP ${res.status}`);
+  return data;
+}
+
+/** Store the tokens of a /login or /register response and start the client. */
+async function signIn(body: Record<string, unknown>): Promise<void> {
+  const expiresIn = body.expires_in_ms as number | undefined;
+  const session: StoredSession = {
+    userId: body.user_id as string,
+    deviceId: body.device_id as string,
+    accessToken: body.access_token as string,
+    refreshToken: body.refresh_token as string | undefined,
+    expiresAt: expiresIn ? Date.now() + expiresIn : undefined,
+  };
+  save(session);
+  await start(session);
+}
+
+/** Sign in with a user name (or full user ID) and password (the server's auth.password_login). */
+export async function passwordLogin(user: string, password: string): Promise<void> {
+  await signIn(
+    await postAnonymous("/login", {
+      type: "m.login.password",
+      identifier: { type: "m.id.user", user },
+      password,
+      refresh_token: true,
+      initial_device_display_name: deviceName(),
+    }),
+  );
+}
+
+/** Create an account and sign in (auth.registration = "open"). */
+export async function registerAccount(username: string, password: string): Promise<void> {
+  await signIn(
+    await postAnonymous("/register", {
+      auth: { type: "m.login.dummy" },
+      username,
+      password,
+      refresh_token: true,
+      initial_device_display_name: deviceName(),
+    }),
+  );
+}
+
+/** Whether a user name is free, or why it isn't (open registration only). */
+export async function usernameProblem(username: string): Promise<string | null> {
+  const res = await fetch(
+    `${config.value.homeserverUrl}/_matrix/client/v3/register/available?username=${encodeURIComponent(username)}`,
+  );
+  if (res.ok) return null;
+  const data = await res.json().catch(() => ({}));
+  return data.error ?? `HTTP ${res.status}`;
+}
+
 /**
  * For local development (the server's auth.dev_login): register a new temporary user
  * with a random name, with no credentials, and sign in as it.
  */
 export async function devLogin(): Promise<void> {
-  const res = await fetch(`${config.value.homeserverUrl}/_matrix/client/v3/register`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
+  await signIn(
+    await postAnonymous("/register", {
       auth: { type: "m.login.dummy" },
       refresh_token: true,
-      initial_device_display_name: `Web client (${navigator.platform || "browser"})`,
+      initial_device_display_name: deviceName(),
     }),
-  });
-  const body = await res.json();
-  if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
-  const session: StoredSession = {
-    userId: body.user_id,
-    deviceId: body.device_id,
-    accessToken: body.access_token,
-    refreshToken: body.refresh_token,
-    expiresAt: body.expires_in_ms ? Date.now() + body.expires_in_ms : undefined,
-  };
-  save(session);
-  await start(session);
+  );
+}
+
+/** Change your password; other sessions are signed out unless keepOthers. */
+export async function changePassword(current: string, next: string, keepOthers = false): Promise<void> {
+  const c = me();
+  await c.setPassword(
+    { type: "m.login.password", identifier: { type: "m.id.user", user: c.getUserId()! }, password: current },
+    next,
+    !keepOthers,
+  );
 }
 
 /** Step 2: back from GitLab with ?loginToken=..., or a stored session. */

@@ -1,8 +1,68 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from "vue";
-import { type AdminUser, type AdminUserDetails, admin, formatTs } from "../../lib/fcs";
+import ModalDialog from "../ModalDialog.vue";
+import { type AdminUser, type AdminUserDetails, admin, formatTs, serverInfo } from "../../lib/fcs";
 import { errorText, me } from "../../lib/session";
 import { notify } from "../../lib/store";
+
+// Password accounts can be created and reset only when the server has password login on.
+const passwordLogin = ref(false);
+const minLength = ref(8);
+onMounted(async () => {
+  const info = await serverInfo();
+  passwordLogin.value = !!info?.password_login;
+  minLength.value = info?.password_min_length ?? 8;
+});
+
+const creating = ref(false);
+const form = ref({ username: "", display_name: "", password: "", admin: false });
+const formError = ref("");
+async function createUser(): Promise<void> {
+  formError.value = "";
+  try {
+    const u = await admin.createUser({
+      username: form.value.username.trim(),
+      password: form.value.password,
+      display_name: form.value.display_name.trim() || undefined,
+      admin: form.value.admin,
+    });
+    notify(`Created ${u.user_id}`);
+    creating.value = false;
+    form.value = { username: "", display_name: "", password: "", admin: false };
+    await load();
+  } catch (e) {
+    formError.value = errorText(e);
+  }
+}
+
+const resetting = ref<AdminUser | null>(null);
+const newPassword = ref("");
+const signOut = ref(true);
+async function resetPassword(): Promise<void> {
+  const u = resetting.value;
+  if (!u) return;
+  formError.value = "";
+  try {
+    await admin.setPassword(u.user_id, newPassword.value, signOut.value);
+    notify(`Set a new password for ${u.user_id}`);
+    resetting.value = null;
+    newPassword.value = "";
+    if (details.value?.user_id === u.user_id) details.value = await admin.user(u.user_id);
+  } catch (e) {
+    formError.value = errorText(e);
+  }
+}
+function startReset(u: AdminUser): void {
+  formError.value = "";
+  newPassword.value = "";
+  signOut.value = true;
+  resetting.value = u;
+}
+
+function toggleAdmin(u: AdminUser): void {
+  if (!u.admin && !confirm(`Make ${u.user_id} a server admin? They can manage every user, room and file.`)) return;
+  void act(() => admin.setAdmin(u.user_id, !u.admin), u.admin ? `${u.user_id} is no longer an admin` : `${u.user_id} is now an admin`, u.user_id);
+}
 
 const search = ref("");
 const onlyDeactivated = ref(false);
@@ -63,6 +123,8 @@ function deactivate(u: AdminUser): void {
   <div class="row filters">
     <input v-model="search" placeholder="Search users" />
     <label class="inline"><input v-model="onlyDeactivated" type="checkbox" /> Deactivated only</label>
+    <span class="spacer" />
+    <button v-if="passwordLogin" class="primary" @click="(creating = true), (formError = '')">＋ Create user</button>
   </div>
   <table class="data">
     <thead><tr><th>User</th><th>Status</th><th>Created</th><th /></tr></thead>
@@ -81,7 +143,9 @@ function deactivate(u: AdminUser): void {
           </td>
           <td class="small">{{ formatTs(u.created_ts) }}</td>
           <td class="actions">
+            <button v-if="passwordLogin && !u.deactivated && u.user_type !== 'agent'" @click="startReset(u)">Set password</button>
             <template v-if="u.user_id !== myId">
+              <button v-if="!u.deactivated && u.user_type !== 'agent'" @click="toggleAdmin(u)">{{ u.admin ? "Remove admin" : "Make admin" }}</button>
               <button v-if="!u.deactivated" @click="act(() => admin.logoutUser(u.user_id), `Signed out ${u.user_id} everywhere`, u.user_id)">Sign out</button>
               <button v-if="!u.deactivated" class="danger" @click="deactivate(u)">Deactivate</button>
               <button v-else @click="act(() => admin.reactivate(u.user_id), `Reactivated ${u.user_id}`, u.user_id)">Reactivate</button>
@@ -104,8 +168,10 @@ function deactivate(u: AdminUser): void {
                 </div>
               </div>
               <div>
-                <h4>Identity</h4>
+                <h4>Sign-in</h4>
+                <div v-if="details.has_password">Password</div>
                 <div v-for="x in details.external_ids" :key="x.subject">{{ x.provider }}: {{ x.subject }}</div>
+                <p v-if="!details.has_password && !details.external_ids.length" class="muted">None</p>
               </div>
             </div>
           </td>
@@ -114,10 +180,44 @@ function deactivate(u: AdminUser): void {
     </tbody>
   </table>
   <button v-if="next !== undefined" class="more" @click="load(next)">Load more</button>
+
+  <ModalDialog v-if="creating" title="Create a user" @close="creating = false">
+    <form id="create-user" @submit.prevent="createUser">
+      <label for="cu-name">User name</label>
+      <input id="cu-name" v-model="form.username" autocomplete="off" autocapitalize="none" spellcheck="false" required />
+      <label for="cu-display">Display name (optional)</label>
+      <input id="cu-display" v-model="form.display_name" autocomplete="off" />
+      <label for="cu-password">Password</label>
+      <input id="cu-password" v-model="form.password" type="password" autocomplete="new-password" required />
+      <p class="small muted">At least {{ minLength }} characters. Give it to them privately; they can change it in their profile.</p>
+      <label class="inline"><input v-model="form.admin" type="checkbox" /> Server admin</label>
+      <p v-if="formError" class="error small" role="alert">{{ formError }}</p>
+    </form>
+    <template #footer>
+      <button @click="creating = false">Cancel</button>
+      <button class="primary" form="create-user" :disabled="!form.username.trim() || !form.password">Create user</button>
+    </template>
+  </ModalDialog>
+
+  <ModalDialog v-if="resetting" :title="`Set a password for ${resetting.display_name ?? resetting.user_id}`" @close="resetting = null">
+    <form id="reset-password" @submit.prevent="resetPassword">
+      <p class="small muted mono">{{ resetting.user_id }}</p>
+      <label for="rp-password">New password</label>
+      <input id="rp-password" v-model="newPassword" type="password" autocomplete="new-password" required />
+      <p class="small muted">At least {{ minLength }} characters.</p>
+      <label class="inline"><input v-model="signOut" type="checkbox" /> Sign them out everywhere</label>
+      <p v-if="formError" class="error small" role="alert">{{ formError }}</p>
+    </form>
+    <template #footer>
+      <button @click="resetting = null">Cancel</button>
+      <button class="primary" form="reset-password" :disabled="!newPassword">Set password</button>
+    </template>
+  </ModalDialog>
 </template>
 
 <style scoped>
 .filters { margin-bottom: 0.75rem; gap: 1rem; }
+form input:not([type="checkbox"]) { width: 100%; margin-bottom: 0.6rem; }
 .filters input:not([type="checkbox"]) { width: 20rem; }
 .actions { white-space: nowrap; text-align: right; }
 .actions button { margin-left: 0.3rem; }

@@ -65,6 +65,17 @@ class UserExternalId(Base):
     user_id: Mapped[str] = mapped_column(ID, ForeignKey("users.user_id"), index=True)
 
 
+class UserPassword(Base):
+    """A user's password hash (auth.password_login). Users without a row can't
+    sign in with a password."""
+
+    __tablename__ = "user_passwords"
+
+    user_id: Mapped[str] = mapped_column(ID, ForeignKey("users.user_id"), primary_key=True)
+    password_hash: Mapped[str] = mapped_column(Text)
+    updated_ts: Mapped[int] = mapped_column(BigInteger)
+
+
 class Device(Base):
     __tablename__ = "devices"
 

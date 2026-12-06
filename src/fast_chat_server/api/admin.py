@@ -1,7 +1,8 @@
 """``/_fcs/admin/v1``: the server admin API (users, rooms, media, federation).
 
 Callers need an access token of a server admin: a user in one of
-``auth.gitlab.admin_groups`` when they last signed in. Lists are paged with
+``auth.gitlab.admin_groups`` when they last signed in, or one made admin with
+``fcs user add --admin`` or ``POST /users/{id}/admin``. Lists are paged with
 ``limit`` and ``from``; a response with ``next_from`` has more.
 """
 
@@ -56,6 +57,46 @@ async def list_users(
     deactivated: bool | None = None,
 ) -> dict[str, Any]:
     return await server.admin.list_users(limit, from_, search, deactivated)
+
+
+@router.post("/users")
+async def create_user(server: Server, admin: Admin, body: Body) -> dict[str, Any]:
+    """Create a password user: ``username``, ``password``, optional ``display_name``
+    and ``admin``. Needs ``auth.password_login``."""
+    username = body.get("username")
+    if not isinstance(username, str) or not username:
+        raise MatrixError(400, ErrCode.MISSING_PARAM, "username is required")
+    display_name = body.get("display_name")
+    if display_name is not None and not isinstance(display_name, str):
+        raise MatrixError(400, ErrCode.INVALID_PARAM, "display_name must be a string")
+    is_admin = body.get("admin", False)
+    if not isinstance(is_admin, bool):
+        raise MatrixError(400, ErrCode.INVALID_PARAM, "admin must be a boolean")
+    return await server.admin.create_user(
+        admin.user_id, username, body.get("password"), display_name=display_name, is_admin=is_admin
+    )
+
+
+@router.post("/users/{user_id}/password")
+async def set_password(server: Server, admin: Admin, user_id: str, body: Body) -> dict[str, Any]:
+    """Set a user's password (``password``); ``logout_devices`` (default true) signs
+    them out everywhere."""
+    logout_devices = body.get("logout_devices", True)
+    if not isinstance(logout_devices, bool):
+        raise MatrixError(400, ErrCode.INVALID_PARAM, "logout_devices must be a boolean")
+    return await server.admin.set_password(
+        admin.user_id, user_id, body.get("password"), logout_devices=logout_devices
+    )
+
+
+@router.post("/users/{user_id}/admin")
+async def set_admin(server: Server, admin: Admin, user_id: str, body: Body) -> dict[str, Any]:
+    """Grant or remove server admin rights (``admin``: true or false). For GitLab
+    users it lasts until their next sign-in, which applies auth.gitlab.admin_groups."""
+    is_admin = body.get("admin")
+    if not isinstance(is_admin, bool):
+        raise MatrixError(400, ErrCode.INVALID_PARAM, "admin must be a boolean")
+    return await server.admin.set_admin(admin.user_id, user_id, is_admin)
 
 
 @router.get("/users/{user_id}")
