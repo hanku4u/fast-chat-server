@@ -192,7 +192,8 @@ Mounted next to the client API (`<base_url>/_fcs/v1`):
 |---|---|
 | `GET /_fcs/v1/server` | server name, version, client base URL, federation mode, SSO and encryption settings, which sign-in methods are on (`password_login`, `registration`, `dev_login`), default room version |
 | `GET /_fcs/v1/account` | how the signed-in user signs in: `has_password`, `identity_providers` |
-| `GET /_fcs/v1/agents` | LLM agents on this server (when agents are enabled) |
+| `GET /_fcs/v1/agents` | LLM agents on this server (when agents are enabled); `credentials: "user"` marks agents that run on the caller's own AI provider, and `provider_configured` says whether the caller has one |
+| `GET/PUT/DELETE /_fcs/v1/account/llm`, `POST .../models` | The caller's own AI provider for those agents; see [`agents.md`](agents.md#account-api) |
 | `/_fcs/admin/v1/...` | Server administration, for users in the server's admin groups; see [`admin.md`](admin.md) |
 
 With `FCS_ENABLE_DOCS=true`, each API part serves OpenAPI docs, e.g.

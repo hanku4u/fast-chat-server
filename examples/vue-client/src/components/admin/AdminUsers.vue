@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from "vue";
 import ModalDialog from "../ModalDialog.vue";
-import { type AdminUser, type AdminUserDetails, admin, formatTs, serverInfo } from "../../lib/fcs";
+import { type AdminUser, type AdminUserDetails, admin, formatTs, PROVIDER_LABELS, serverInfo } from "../../lib/fcs";
 import { errorText, me } from "../../lib/session";
 import { notify } from "../../lib/store";
 
@@ -112,6 +112,11 @@ async function act(fn: () => Promise<unknown>, message: string, userId: string):
   }
 }
 
+function removeLlm(userId: string): void {
+  if (!confirm(`Remove ${userId}'s AI provider and API key? Agents on people's own providers stop answering them until they set one up again.`)) return;
+  void act(() => admin.removeLlmProvider(userId), `Removed ${userId}'s AI provider`, userId);
+}
+
 function deactivate(u: AdminUser): void {
   if (!confirm(`Deactivate ${u.user_id}? They are signed out everywhere and can't sign in again until reactivated.`)) return;
   const leave = confirm("Also remove them from all their rooms?");
@@ -173,6 +178,19 @@ function deactivate(u: AdminUser): void {
                 <div v-for="x in details.external_ids" :key="x.subject">{{ x.provider }}: {{ x.subject }}</div>
                 <p v-if="!details.has_password && !details.external_ids.length" class="muted">None</p>
               </div>
+              <div v-if="details.llm_provider !== undefined">
+                <h4>AI provider</h4>
+                <p v-if="!details.llm_provider" class="muted">None</p>
+                <template v-else>
+                  <div>{{ PROVIDER_LABELS[details.llm_provider.provider] }} · {{ details.llm_provider.model }}</div>
+                  <div v-if="details.llm_provider.base_url" class="muted mono">{{ details.llm_provider.base_url }}</div>
+                  <div class="muted">
+                    {{ details.llm_provider.has_api_key ? "Key saved" : "No key" }} · {{ formatTs(details.llm_provider.updated_ts) }}
+                    <span v-if="!details.llm_provider.usable" class="badge danger">unusable</span>
+                  </div>
+                  <button class="danger remove-llm" @click="removeLlm(details.user_id)">Remove key</button>
+                </template>
+              </div>
             </div>
           </td>
         </tr>
@@ -222,7 +240,8 @@ form input:not([type="checkbox"]) { width: 100%; margin-bottom: 0.6rem; }
 .actions { white-space: nowrap; text-align: right; }
 .actions button { margin-left: 0.3rem; }
 .details td { background: var(--panel-alt); }
-.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 1rem; }
+.remove-llm { margin-top: 0.4rem; }
 h4 { margin: 0 0 0.3rem; }
 .more { margin-top: 0.75rem; }
 </style>

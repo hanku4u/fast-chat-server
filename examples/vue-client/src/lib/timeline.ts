@@ -8,6 +8,8 @@ export interface AgentInfoField {
   model?: string;
   run_id?: string;
   status?: string;
+  /** For "needs_provider" notices: who has to set up an AI provider. */
+  user?: string;
 }
 
 export interface ApprovalRequest {

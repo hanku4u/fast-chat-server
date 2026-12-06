@@ -43,10 +43,17 @@ federating servers and scripted agents.
   - An *Agents* list for starting direct chats.
   - Agent badges and model names on messages.
   - Approval cards for tools that need a human decision; they approve or deny by reacting on the request.
-- **Profile:** display name, avatar and your devices.
+  - Agents that run on your own AI provider (`credentials: "user"` in the catalogue): until you set one up, a
+    direct chat with one shows a "Set up AI provider" banner instead of the message box, group rooms with one
+    show a dismissible hint, and the agent's "needs_provider" notice gets a button.
+- **Profile:** display name, avatar, theme, password and your devices, and an *AI provider* section
+  (`/_fcs/v1/account/llm`): OpenAI or a self-hosted OpenAI-compatible server the admin allowed, your API key
+  (shown only by its last four characters once saved), a model picked from the provider's list, and what
+  agents used on it in the last 30 days.
 - **Server admin** (`/_fcs/admin/v1`, shown to server admins):
   - An overview, plus users, rooms, media, federation destinations and the audit log.
-  - Actions on each: deactivate a user, shut down a room, quarantine media, retry federation.
+  - Actions on each: deactivate a user, shut down a room, quarantine media, retry federation, remove a
+    user's AI provider key.
 
 ## Develop
 
@@ -99,8 +106,10 @@ in Chromium:
 
 - `tests/single-server.mjs`: rooms, invites, typing, reactions, replies, edits, threads, an image, deletion, a helpdesk DM with tool approval, an agent in a group room, and the admin console.
 - `tests/federation.mjs`: an invite across servers, history from before the join, messages and reactions both ways, an agent on one server answering a user on the other, and the federation admin page.
+- `tests/ai-provider.mjs`: the Writer agent on eng runs on each person's own AI provider. Bob can't message it until he sets up a provider (a fake OpenAI-compatible server the harness runs), then it answers on his model and key; Alice, without one, gets the notice in a group room; the admin sees Bob's provider (without the key) and removes it.
 
 A scenario fails on any page error or unexpected HTTP error. Failures leave
 screenshots and server logs in `test-results/`; `SCREENSHOTS=1` saves a
 screenshot at each step as well. The ports can be changed with
-`FCS_TEST_OIDC_PORT`, `FCS_TEST_ENG_PORT` and `FCS_TEST_SALES_PORT`.
+`FCS_TEST_OIDC_PORT`, `FCS_TEST_ENG_PORT`, `FCS_TEST_SALES_PORT` and
+`FCS_TEST_LLM_PORT` (the fake LLM server).

@@ -25,6 +25,10 @@ onMounted(load);
       <div class="card"><div class="n">{{ info.events }}</div><div class="muted">events</div></div>
       <div class="card"><div class="n">{{ info.media.count }}</div><div class="muted">media files ({{ formatSize(info.media.bytes) }})</div></div>
       <div class="card"><div class="n">{{ info.media.remote.count }}</div><div class="muted">copies from other servers ({{ formatSize(info.media.remote.bytes) }})</div></div>
+      <div v-if="info.agents?.own_providers_available" class="card">
+        <div class="n">{{ info.agents.users_with_provider }}</div>
+        <div class="muted">people with their own AI provider</div>
+      </div>
       <div class="card">
         <div class="n">{{ info.federation.destinations }}</div>
         <div class="muted">federated servers</div>
@@ -42,6 +46,14 @@ onMounted(load);
         <tr>
           <th>Other servers' media</th>
           <td>{{ info.media.remote.cache_days ? `Copies not viewed for ${info.media.remote.cache_days} days are removed` : "Copies are kept forever" }}</td>
+        </tr>
+        <tr v-if="info.agents?.registered">
+          <th>Agents</th>
+          <td>
+            {{ info.agents.registered }} {{ info.agents.registered === 1 ? "agent" : "agents" }}.
+            {{ info.agents.credentials === "user" ? "By default they run on each person's own AI provider" : "By default they run on the server's model and key" }}
+            (an agent can override this).
+          </td>
         </tr>
       </tbody>
     </table>
