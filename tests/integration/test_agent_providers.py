@@ -245,6 +245,16 @@ async def test_each_person_pays_for_their_own_questions(database_url: str) -> No
         )
         assert (await bob.get(ACCOUNT))["provider"]["has_api_key"] is False
 
+        # Carol has none: the notice is a reply in the room, not a new thread.
+        carol = await hs.login("admin")
+        await alice.post(f"/v3/rooms/{room}/invite", {"user_id": carol.user_id})
+        await carol.post(f"/v3/rooms/{room}/join")
+        asked = await carol.send(room, "helper can you hear me")
+        await hs.agents_idle()
+        [notice] = agent_messages(await alice.messages(room))
+        assert notice["content"]["fcs.agent"]["status"] == "needs_provider"
+        assert notice["content"]["m.relates_to"] == {"m.in_reply_to": {"event_id": asked}}
+
         await alice.send(room, "helper what's up")
         await hs.agents_idle()
         await bob.send(room, "helper and for me?")

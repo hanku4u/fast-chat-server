@@ -158,7 +158,8 @@ Someone without a provider (or whose saved key can no longer be read) gets an
  "fcs.agent": {"agent": "@helper:eng.corp.example", "model": null, "status": "needs_provider", "user": "@alice:eng.corp.example"}}
 ```
 
-It is sent at most once an hour per agent, room and person (a lease on the bus,
+It is a reply to their message (in the thread, if they asked in one), sent at
+most once an hour per agent, room and person (a lease on the bus,
 so across workers too); nothing is recorded in `agent_runs`. If the requester
 removed their provider while a run waited for approval, the approval ends the
 run as `error`/`no provider` and the notice is sent.

@@ -552,7 +552,13 @@ class AgentRuntime:
         if self.uses_user_credentials(agent):
             provider = await self._provider_of(sender)
             if provider is None:
-                await self._ask_for_provider(agent, room_id, sender, relation, names)
+                # A reply where they asked, not a new thread they might not open.
+                notice_relation = (
+                    relation
+                    if thread_root(event) is not None
+                    else {"m.in_reply_to": {"event_id": event["event_id"]}}
+                )
+                await self._ask_for_provider(agent, room_id, sender, notice_relation, names)
                 return
         job.model_name = provider.model if provider else agent.model_name
         run_id = await self._start_run(
