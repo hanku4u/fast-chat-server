@@ -19,6 +19,18 @@ const customUrl = ref("");
 const apiKey = ref("");
 const model = ref("");
 const models = ref<string[]>([]);
+/** Once the models are listed they're a drop-down (a datalist only suggests names
+ * matching what's typed: with the first model filled in, it offered just that one);
+ * its last option types another name. */
+const OTHER_MODEL = "\u0000other";
+const typingModel = ref(false);
+const modelChoice = computed({
+  get: () => (typingModel.value || !models.value.includes(model.value) ? OTHER_MODEL : model.value),
+  set: (value: string) => {
+    typingModel.value = value === OTHER_MODEL;
+    if (!typingModel.value) model.value = value;
+  },
+});
 const busy = ref<"" | "models" | "save" | "remove">("");
 const error = ref("");
 
@@ -95,6 +107,7 @@ async function loadModels(): Promise<void> {
   error.value = "";
   try {
     models.value = (await llm.models(choice())).models;
+    typingModel.value = false;
     if (!models.value.length) error.value = "The provider didn't list any models: type the model's name.";
     else if (!model.value || !models.value.includes(model.value)) model.value = models.value[0];
   } catch (e) {
@@ -192,8 +205,19 @@ const tokens = (n: number) => n.toLocaleString();
 
       <label for="ai-model">Model</label>
       <div class="row model">
-        <input id="ai-model" v-model="model" list="ai-models" autocomplete="off" spellcheck="false" placeholder="e.g. gpt-5-mini or llama3" />
-        <datalist id="ai-models"><option v-for="m in models" :key="m" :value="m" /></datalist>
+        <select v-if="models.length" id="ai-model" v-model="modelChoice">
+          <option v-for="m in models" :key="m" :value="m">{{ m }}</option>
+          <option :value="OTHER_MODEL">Another model (type its name)…</option>
+        </select>
+        <input
+          v-if="!models.length || modelChoice === OTHER_MODEL"
+          :id="models.length ? 'ai-model-name' : 'ai-model'"
+          v-model="model"
+          :aria-label="models.length ? 'Model name' : undefined"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="e.g. gpt-5-mini or llama3"
+        />
         <button type="button" :disabled="!!busy || (keyRequired && !apiKey.trim()) || (provider !== 'openai' && !baseUrl)" @click="loadModels">
           {{ busy === "models" ? "Checking…" : "Check and list models" }}
         </button>
@@ -215,7 +239,7 @@ h3 { font-size: 0.75rem; text-transform: uppercase; color: var(--muted); margin:
 .status.warn { background: var(--warn-soft); }
 .form select, .form input { width: 100%; margin-bottom: 0.6rem; }
 .model { gap: 0.5rem; margin-bottom: 0.4rem; }
-.model input { flex: 1; margin-bottom: 0; }
+.model input, .model select { flex: 1; min-width: 0; margin-bottom: 0; }
 .model button { white-space: nowrap; }
 .actions { gap: 0.5rem; margin-top: 0.25rem; }
 </style>
