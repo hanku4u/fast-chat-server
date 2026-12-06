@@ -38,6 +38,8 @@ class StreamNotifier:
         self._changed = asyncio.Condition()
         self._task: asyncio.Task[None] | None = None
         self._ready = asyncio.Event()
+        self._closing = False
+        self._closing_task: asyncio.Task[None] | None = None
 
     @property
     def generation(self) -> int:
@@ -46,6 +48,18 @@ class StreamNotifier:
     async def start(self) -> None:
         self._task = asyncio.create_task(self._listen(), name="fcs-notifier")
         await asyncio.wait_for(self._ready.wait(), timeout=10)
+
+    @property
+    def closing(self) -> bool:
+        return self._closing
+
+    def close(self) -> None:
+        """The server is shutting down: wake every waiter, and make waits return at
+        once from now on, so long-polling requests finish instead of being cancelled."""
+        if self._closing:
+            return
+        self._closing = True
+        self._closing_task = asyncio.get_running_loop().create_task(self._bump())
 
     async def stop(self) -> None:
         if self._task is not None:
@@ -79,12 +93,16 @@ class StreamNotifier:
         await self._bus.notifier.publish(CHANNEL, "1")
 
     async def wait(self, generation: int, timeout: float) -> bool:
-        """Wait until the generation moves past ``generation``. False on timeout."""
+        """Wait until the generation moves past ``generation``. False on timeout, and
+        when the server is shutting down (see ``close``)."""
+        if self._closing:
+            return False
         async with self._changed:
             try:
                 await asyncio.wait_for(
-                    self._changed.wait_for(lambda: self._generation != generation), timeout
+                    self._changed.wait_for(lambda: self._closing or self._generation != generation),
+                    timeout,
                 )
             except TimeoutError:
                 return False
-        return True
+        return not self._closing

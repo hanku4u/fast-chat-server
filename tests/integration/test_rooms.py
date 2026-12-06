@@ -1,4 +1,5 @@
 import asyncio
+import signal
 from typing import Any
 
 import pytest
@@ -130,6 +131,51 @@ async def test_long_poll_times_out_empty(hs: TestHomeserver) -> None:
     result = await alice.sync(since=since, timeout=300)
     assert result["rooms"]["join"] == {}
     assert result["next_batch"] == since
+
+
+async def test_long_poll_returns_when_the_server_begins_shutdown(hs: TestHomeserver) -> None:
+    """Long polls end with an empty answer when shutdown begins, so the web server's
+    graceful shutdown neither waits for them nor cancels them (a 500 and a traceback)."""
+    alice = await hs.login("alice")
+    since = (await alice.sync())["next_batch"]
+    waiter = asyncio.create_task(alice.sync(since=since, timeout=30_000))
+    await asyncio.sleep(0.2)
+    assert not waiter.done()
+
+    hs.server.begin_shutdown()
+    result = await asyncio.wait_for(waiter, 2)
+    assert result["next_batch"] == since
+    # Requests that arrive during the shutdown don't wait either.
+    again = await asyncio.wait_for(alice.sync(since=since, timeout=30_000), 2)
+    assert again["next_batch"] == since
+
+
+async def test_shutdown_signals_release_long_polls() -> None:
+    """The server chains a handler in front of the web server's SIGINT/SIGTERM
+    handlers while it runs, and puts theirs back when it stops."""
+    calls: list[int] = []
+
+    def web_server_handler(signum: int, frame: object) -> None:
+        calls.append(signum)
+
+    original = signal.getsignal(signal.SIGTERM)
+    signal.signal(signal.SIGTERM, web_server_handler)
+    try:
+        async with TestHomeserver() as hs:
+            ours = signal.getsignal(signal.SIGTERM)
+            assert callable(ours) and ours is not web_server_handler
+            alice = await hs.login("alice")
+            since = (await alice.sync())["next_batch"]
+            waiter = asyncio.create_task(alice.sync(since=since, timeout=30_000))
+            await asyncio.sleep(0.2)
+
+            ours(signal.SIGTERM, None)  # as the signal would
+            assert calls == [signal.SIGTERM]  # the web server still hears of it
+            result = await asyncio.wait_for(waiter, 2)
+            assert result["next_batch"] == since
+        assert signal.getsignal(signal.SIGTERM) is web_server_handler
+    finally:
+        signal.signal(signal.SIGTERM, original)
 
 
 async def test_permissions(hs: TestHomeserver) -> None:

@@ -19,7 +19,11 @@ Two ways to serve it:
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
+import signal
+import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -70,6 +74,9 @@ from fast_chat_server.settings import Settings
 from fast_chat_server.storage import Database
 from fast_chat_server.storage.migrate import upgrade_database
 
+# Signals that stop the process (Ctrl+C, and what service managers send).
+_SHUTDOWN_SIGNALS = (signal.SIGINT, signal.SIGTERM)
+
 logger = logging.getLogger(__name__)
 
 _CORS_HEADERS = ["Authorization", "Content-Type", "X-Requested-With", "Accept"]
@@ -112,6 +119,8 @@ class MatrixServer:
         self._http_transport = http_transport
         self._http: httpx.AsyncClient | None = None
         self._notifier: StreamNotifier | None = None
+        # Our signal handlers, and the ones they replaced: {signal: (ours, previous)}.
+        self._signal_handlers: dict[int, tuple[Any, Any]] = {}
         self.metrics = Metrics(settings)
         self.tracing = Tracing(settings)
         self.events = EventService(self)
@@ -245,6 +254,7 @@ class MatrixServer:
             self._http = httpx.AsyncClient(transport=self._http_transport, timeout=30.0)
             self._notifier = StreamNotifier(bus)
             await self._notifier.start()
+            self._watch_shutdown_signals()
             await self.media.start()
             await self.typing.start()
             await self.federation.start()
@@ -271,7 +281,44 @@ class MatrixServer:
             bus.backend,
         )
 
+    def begin_shutdown(self) -> None:
+        """Tell the server it's about to stop: long-polling ``/sync`` requests return
+        now, and new ones return at once, so the web server's graceful shutdown doesn't
+        wait for them or cancel them. Called when the process gets SIGINT (Ctrl+C) or
+        SIGTERM; call it yourself if your app stops the server some other way."""
+        if self._notifier is not None:
+            self._notifier.close()
+
+    def _watch_shutdown_signals(self) -> None:
+        """Chain a handler in front of the web server's (uvicorn installs its own
+        before the app starts) that calls ``begin_shutdown``. The web server only learns
+        of the signal, and its requests are only told to stop by cancelling them."""
+        if threading.current_thread() is not threading.main_thread():
+            return  # signal handlers can only be set from the main thread
+        loop = asyncio.get_running_loop()
+        for sig in _SHUTDOWN_SIGNALS:
+            previous = signal.getsignal(sig)
+            if not callable(previous):
+                continue  # default or ignored: nothing to run before
+
+            def handler(signum: int, frame: Any, previous: Any = previous) -> None:
+                with contextlib.suppress(RuntimeError):  # the loop has closed
+                    loop.call_soon_threadsafe(self.begin_shutdown)
+                previous(signum, frame)
+
+            signal.signal(sig, handler)
+            self._signal_handlers[sig] = (handler, previous)
+
+    def _restore_signal_handlers(self) -> None:
+        for sig, (ours, previous) in self._signal_handlers.items():
+            # Unless something replaced ours since: then it's theirs to restore.
+            if signal.getsignal(sig) is ours:
+                signal.signal(sig, previous)
+        self._signal_handlers.clear()
+
     async def shutdown(self) -> None:
+        self.begin_shutdown()
+        self._restore_signal_handlers()
         for hook in reversed(self._shutdown_hooks):
             try:
                 await hook(self)

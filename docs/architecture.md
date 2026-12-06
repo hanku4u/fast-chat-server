@@ -86,6 +86,16 @@ rather than one router. `_mounts()` builds them:
 - `asgi_app` returns a standalone FastAPI app with the same routes and no prefix.
   `fcs run` uses it.
 - A server can be served one way only; a second call raises `RuntimeError`.
+- **Shutdown.** Web servers (uvicorn, gunicorn) shut down gracefully: they wait for
+  running requests, then cancel what is left after their timeout, which logs a
+  traceback. Long-polling `/sync` requests would otherwise always be left. So while
+  it runs, the server chains a handler in front of the web server's SIGINT and
+  SIGTERM handlers (uvicorn sets them before the app starts) that calls
+  `MatrixServer.begin_shutdown()`: waiting `/sync` requests return their (empty)
+  answer at once, and new ones don't wait. The web server's handler still runs, and
+  is put back when the server stops. Handlers can only be set from the main thread;
+  elsewhere, or when the app stops the server another way, call `begin_shutdown()`
+  yourself first.
 
 Each sub-app is a separate FastAPI instance with the Matrix error handlers
 (`errors.install_error_handlers`), the `ObservabilityMiddleware` labelled with
