@@ -52,6 +52,10 @@ Semantics shared by both backends:
   `None` if the key is missing or expired. Of several concurrent `pop` calls
   for one key, only one gets the value. Use it for values that may be used
   once.
+- `Cache.add` sets the key only if it has no live value, atomically, and
+  returns `True` if it did. Of several concurrent `add` calls for one key, only
+  one succeeds until the TTL expires. Use it for leases ("only one worker does
+  this for a while").
 
 ## `create_bus(redis_url, *, namespace)`
 
@@ -81,8 +85,8 @@ raises `RuntimeError`.
 - `MemoryCache` is a dict of `key -> (value, expiry)` using `time.monotonic()`.
   Expired entries are removed when read. It holds at most 10,000 entries
   (`max_entries`); when full, inserting a new key evicts the oldest inserted key.
-  `pop` removes the entry with no `await` between lookup and removal, so it is
-  atomic within the event loop.
+  `pop` and `add` have no `await` between the lookup and the change, so they
+  are atomic within the event loop.
 
 ## Redis / Dragonfly backend (`bus/redis.py`)
 
@@ -95,11 +99,12 @@ raises `RuntimeError`.
 - `RedisSubscription.get` calls `get_message(ignore_subscribe_messages=True,
   timeout=...)` and decodes bytes to `str`.
 - `RedisCache` uses `GET`, `SET key value PX ttl_ms` (no `PX` when `ttl_ms` is
-  `None`), `DEL`, and `GETDEL` for `pop` (Redis 6.2 or later).
+  `None`), `SET key value PX ttl_ms NX` for `add`, `DEL`, and `GETDEL` for `pop`
+  (Redis 6.2 or later).
 
 ### Dragonfly compatibility
 
-Only plain commands are used: `GET`, `SET` with `PX`, `DEL`, `GETDEL`,
+Only plain commands are used: `GET`, `SET` with `PX` (and `NX`), `DEL`, `GETDEL`,
 `PUBLISH`, `SUBSCRIBE`, `UNSUBSCRIBE`. There are no Lua scripts, modules,
 streams or transactions, so Dragonfly works as a drop-in replacement. CI runs
 the test suite against Redis 7 and against Dragonfly (`.github/workflows`, matrix entries
@@ -107,7 +112,7 @@ the test suite against Redis 7 and against Dragonfly (`.github/workflows`, matri
 
 ## Who uses the bus
 
-A search for `bus.` in `src/` finds three users.
+A search for `bus.` in `src/` finds these users.
 
 ### `StreamNotifier` (`services/notifier.py`): waking `/sync`
 
@@ -127,6 +132,9 @@ A search for `bus.` in `src/` finds three users.
 - If the subscription fails (for example Redis restarts), the task logs the
   error, bumps the generation to wake every waiter, sleeps 1 second and
   resubscribes.
+- On shutdown, `StreamNotifier.close()` wakes every waiter and makes later
+  waits return at once, so long-polling requests finish instead of being
+  cancelled.
 
 With Redis, a commit in any worker wakes `/sync` waiters in every worker. With
 the in-memory bus, only waiters in the same process are woken.
@@ -143,7 +151,24 @@ redirect and the callback, with a 10-minute TTL. The callback takes it with
 callback and `POST /login`. `POST /login` takes it with `cache.pop`, so two
 concurrent logins with the same token cannot both succeed.
 
-See [`authentication.md`](authentication.md) for both flows.
+### `AuthService` (`services/auth.py`): failed password logins
+
+`login_failures:{user_id}` counts failed password logins. Each failure sets it
+again with a TTL of `auth.login_attempt_window_seconds`; once it reaches
+`auth.login_attempts_per_window`, `check_password` answers 429
+`M_LIMIT_EXCEEDED`. A successful login deletes it.
+
+See [`authentication.md`](authentication.md) for these flows.
+
+### Leases (`Cache.add`)
+
+- `RemoteMediaService.sweep` (`services/remote_media.py`) takes
+  `media:remote_sweep` for 90% of the sweep interval (1 hour), so only one
+  worker expires cached remote media per interval.
+- `AgentRuntime` (`agents/runtime.py`) takes
+  `agents:needs_provider:...` and `agents:needs_connection:...` keys for 1
+  hour, so an agent tells a person at most hourly per room that they need to
+  set up a provider or connect a service.
 
 ## Running several workers
 
@@ -156,7 +181,7 @@ set. This is what is shared and what is not:
 | Events, state, accounts, tokens, media metadata, receipts, account data | Database | Yes |
 | Federation delivery progress (`federation_destinations`) | Database | Yes |
 | `/sync` wake-ups | Bus notifier | Yes with Redis; per process with the memory bus |
-| SSO state and login tokens | Bus cache | Yes with Redis; per process with the memory bus |
+| SSO state, login tokens, failed login counters, leases | Bus cache | Yes with Redis; per process with the memory bus |
 | `StreamNotifier` generation counter | Process memory | No (fed by the bus) |
 | Typing notifications (`TypingTracker`) | Process memory | No |
 | Outbound federation senders, EDU queues, backoff set, transaction counter (`federation/outbound.py`) | Process memory | No |
@@ -165,7 +190,8 @@ set. This is what is shared and what is not:
 | Agent jobs and per-room ordering (`agents/runtime.py`) | Process memory | No |
 | Event listeners (`MatrixServer.add_event_listener`) | Process memory | No: only events persisted by this process |
 | OIDC metadata and JWKS cache (`SsoService`) | Process memory | No |
-| Media files | `media.store_path` on disk | Only if the path is shared storage |
+| Remote media downloads in flight and remembered fetch failures (`services/remote_media.py`) | Process memory | No |
+| Media files | `media.store_path` on disk, or S3 (`media.backend = "s3"`) | Local: only if the path is shared storage. S3: yes |
 
 Practical consequences:
 
@@ -199,6 +225,7 @@ flushed first; it may point to Dragonfly):
 | `test_cache` | `get`/`set`/`delete`, and TTL expiry |
 | `test_namespaces_are_isolated` | Two buses with different namespaces don't share cache keys |
 | `test_cache_pop_is_atomic` | Of 10 concurrent `pop` calls only one gets the value; `pop` of a missing or expired key returns `None` |
+| `test_cache_add_is_atomic` | Of 10 concurrent `add` calls only one succeeds until the TTL expires; `add` does not overwrite a live key |
 
 With `FCS_TEST_REDIS_URL` set, the integration tests' `hs` fixture
 (`tests/integration/conftest.py`) also starts `TestHomeserver` with that Redis

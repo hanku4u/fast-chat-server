@@ -145,7 +145,7 @@ auth failure is a 400 `M_BAD_JSON`.
 11. `m.room.redaction`: `_apply_redaction()`.
 12. Insert the `event_txn_ids` row if a `TxnKey` was given.
 13. `request_wake(session)`, append the event to
-    `session.info[NEW_EVENTS_KEY]`, bump the `events` metric (`origin="local"`).
+    `session.info[NEW_EVENTS_KEY]`, bump the `events` metric (`source="local"`).
 
 ### `persist_federated`
 
@@ -244,7 +244,7 @@ state fetched from another server.
 Turns `Event` rows into client events. Create one per request: it caches room
 versions in the instance.
 
-`serialize(session, rows, user_id=None, device_id=None, include_room_id=True)`:
+`serialize(session, rows, *, user_id=None, device_id=None, include_room_id=True)`:
 
 - Keeps only `content`, `event_id`, `origin_server_ts`, `sender`, `type`,
   `state_key`, `room_id` (`CLIENT_KEYS`). `room_id` is dropped when
@@ -279,6 +279,8 @@ hints; a woken request re-reads the database.
   `asyncio.Condition`.
 - `wait(generation, timeout)` returns `True` once the counter differs from the
   value the caller saw, `False` on timeout.
+- `close()` (server shutdown) wakes every waiter, and from then on `wait()`
+  returns `False` at once, so long-polls finish instead of being cancelled.
 
 The bus decides the reach: the in-memory bus (`bus/memory.py`) only reaches the
 current process; with `redis_url` set, `bus/redis.py` uses Redis/Dragonfly
@@ -375,7 +377,7 @@ database to read the event.
 ## Tests
 
 - `tests/integration/test_rooms.py`: signing and hashing, transaction ID
-  idempotency, long-poll wake-up and timeout, redaction, pagination, profile
+  idempotency, long-poll wake-up, timeout and release on shutdown, redaction, pagination, profile
   changes as member events.
 - `tests/unit/core/`: auth rules, redaction algorithm, signing spec vectors,
   state resolution, non-strict canonical JSON in room versions 1–5.

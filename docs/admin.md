@@ -150,7 +150,8 @@ filters by status. Response: `{"users": [User, ...], "next_from"?: int}` where
  "user_type": null, "admin": false, "deactivated": false, "created_ts": 1733390000000}
 ```
 
-`user_type` is `null` for people and `"agent"` for LLM agents.
+`user_type` is `null` for people, `"agent"` for LLM agents and `"dev"` for
+temporary users (`auth.dev_login`).
 
 #### `POST /users`
 
@@ -219,7 +220,7 @@ sign in either way). Body: `password` (required), `logout_devices` (default
 #### `POST /users/{user_id}/admin`
 
 Body: `{"admin": true}` or `{"admin": false}`. Grants or removes server admin
-rights; admins can't remove their own (`400`). Writes `set_admin` with
+rights; admins can't remove their own (`400 M_FORBIDDEN`). Writes `set_admin` with
 `{"admin_user": ...}`. Response: `{"user_id": ..., "admin": ...}`.
 
 #### `DELETE /users/{user_id}/llm`
@@ -242,7 +243,7 @@ M_NOT_FOUND` if they haven't connected it. Response: `{"user_id": ...,
 
 Counts the user's access tokens, writes `logout_user` with `{"tokens": n}`, then
 calls `logout_all` (tokens, refresh tokens and devices are deleted). Response:
-`{"user_id": ..., "revoked_tokens": n}`. The user can log in again via SSO.
+`{"user_id": ..., "revoked_tokens": n}`. The user can sign in again.
 
 ### Rooms
 
@@ -429,8 +430,12 @@ change it records, and also logs it at INFO on the
 |---|---|---|
 | `deactivate_user` | user ID | `{"leave_rooms": bool}` |
 | `reactivate_user` | user ID | `{}` |
+| `create_user` | user ID | `{"admin_user": bool}` |
+| `set_password` | user ID | `{"logout_devices": bool}` |
+| `set_admin` | user ID | `{"admin_user": bool}` |
 | `logout_user` | user ID | `{"tokens": int}` |
 | `remove_llm_provider` | user ID | `{"provider": str}` |
+| `remove_connection` | user ID | `{"service": str}` |
 | `shutdown_room` | room ID | `{"reason": str, "removed_aliases": [...]}` |
 | `unblock_room` | room ID | `{}` |
 | `quarantine_media`, `unquarantine_media` | media ID | `{"uploader": user_id}` |
@@ -505,7 +510,9 @@ In the Docker Compose stack there is no prefix: use
 
 ## Limitations
 
-- Admin status is managed only through GitLab groups and refreshed only at login.
+- For GitLab users, admin status follows `auth.gitlab.admin_groups` and is
+  refreshed only at login; a change made with `POST /users/{user_id}/admin`
+  lasts until their next login.
 - No endpoints to edit profiles, delete rooms or events, purge history, or
   redact.
 - Shutdown only affects local users; the room keeps running on other servers.
@@ -539,3 +546,9 @@ fetching, delete and fetch again, purge, validation, audit;
 People's LLM providers: `tests/integration/test_agent_providers.py`
 (`test_admin_and_deactivation`: `/server` counts, user details without the
 key, removal, audit, removal on deactivation).
+
+People's connections to company services:
+`tests/integration/test_agent_connections.py` (`test_admins_and_deactivation`).
+
+Password users: `tests/integration/test_password_login.py`
+(`test_admin_created_users_sign_in`, `test_admin_resets_passwords_and_admin_rights`).

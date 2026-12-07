@@ -242,7 +242,8 @@ sign-in recomputes it from `auth.gitlab.admin_groups`.)
 **Changing a password** (`POST /v3/account/password`): user-interactive auth with
 one `m.login.password` stage, the current password (`auth: {"type":
 "m.login.password", "password": ...}`; an `identifier`, if given, must be the
-caller). Without `auth`: `401` with the flow. A wrong current password counts as
+caller), and `new_password`. Without `auth`: `401` with the flow. With
+`password_login` off: `403 M_FORBIDDEN`. A wrong current password counts as
 a failed attempt. `logout_devices` (default `true`) signs out every other device;
 the one making the request stays signed in. Admins set passwords with
 `POST /_fcs/admin/v1/users/{id}/password`, which by default signs the user out
@@ -262,22 +263,22 @@ user".
 `POST /_matrix/client/v3/register` (`api/client/auth.py`) uses the spec's
 user-interactive auth with a single `m.login.dummy` stage:
 
-When `auth.registration` is also `open`, a `/register` request with a `username`
-creates a password user, and one without creates a temporary user.
-
 1. Without `auth`, or with another stage: `401` with `session`, `flows:
    [{"stages": ["m.login.dummy"]}]` and `params: {}`.
 2. With `auth: {"type": "m.login.dummy"}`: `AuthService.create_dev_user` makes a
    user `@dev-<adjective>-<animal>-<4 digits>:server_name` (display name like
    "Curious Otter", `user_type` `dev`, not an admin) and issues tokens as
    `/login` does (`refresh_token`, `device_id`, `initial_device_display_name`).
-   `inhibit_login: true` returns only `user_id`.
+   `inhibit_login: true` returns only `user_id` and `home_server`.
 
 A requested `username` and `password` are ignored. There is no password and no
 external identity, so after signing out (or losing the browser's storage) the
 user can't sign in again; each registration is a new user. `kind=guest` is
-refused (`M_GUEST_ACCESS_FORBIDDEN`). With `dev_login` off, `/register` returns
-`403 M_FORBIDDEN`.
+refused (`403 M_GUEST_ACCESS_FORBIDDEN`). With `dev_login` off (and
+`auth.registration` not `open`), `/register` returns `403 M_FORBIDDEN`.
+
+When `auth.registration` is also `open`, a `/register` request with a `username`
+creates a password user, and one without creates a temporary user.
 
 Never turn it on for a server other people can reach: anyone could create
 accounts and use them, with no rate limit.
@@ -292,7 +293,9 @@ Tokens are random strings with a prefix: `fcs_` (access), `fcsr_` (refresh),
 
 ### Login (`POST /v3/login`)
 
-Only `type: m.login.token` is accepted; anything else gives `400 M_UNKNOWN`.
+`type: m.login.token` is accepted, and `m.login.password` when
+`auth.password_login` is on (see "Passwords" above); anything else gives
+`400 M_UNKNOWN`.
 A missing `token` is `400 M_MISSING_PARAM`, and an
 `initial_device_display_name` that is not a string is `400 M_INVALID_PARAM`.
 `AuthService.issue_tokens`:
@@ -458,6 +461,11 @@ All under `auth` (`AuthSettings`) and `auth.gitlab` (`GitLabSettings`) in
   token, expiry of tokens without refresh (and `null` lifetime), concurrent
   refreshes counted as reuse, login to an existing device revoking its old
   tokens.
+- `tests/integration/test_password_login.py`: password sign-in, lockout, open
+  registration, changing passwords, admin password resets and admin rights,
+  `fcs user` commands.
+- `tests/integration/test_dev_login.py`: temporary users, `inhibit_login`,
+  guests refused, `dev_login` without GitLab.
 - `tests/integration/test_admin.py::test_users`: deactivation blocks tokens and
   later SSO logins; reactivation; admin logout.
 - `tests/unit/core/test_core_misc.py::test_normalize_localpart`.

@@ -15,7 +15,7 @@ configured, CORS.
 | Mount | Routers | CORS origins |
 |---|---|---|
 | `/.well-known/matrix` | `api/well_known.py` | `["*"]` |
-| `{prefix}/_matrix/client` | `api/client/{versions,auth,rooms,sync,misc}.py`, `api/media.py` `client_router` | `settings.cors.allow_origins` |
+| `{prefix}/_matrix/client` | `api/client/{versions,auth,rooms,spaces,sync,misc}.py`, `api/media.py` `client_router` | `settings.cors.allow_origins` |
 | `{prefix}/_matrix/media` | `api/media.py` `legacy_router` | `settings.cors.allow_origins` |
 | `{prefix}/_fcs/v1` | `api/fcs.py` plus routers added with `add_fcs_router()` (the agents package adds `/agents`) | `settings.cors.allow_origins` |
 | `{prefix}/_fcs/admin/v1` | `api/admin.py` | `settings.cors.allow_origins` |
@@ -80,7 +80,7 @@ token is required.
 | Method | Path | Auth | Notes |
 |---|---|---|---|
 | GET | `/.well-known/matrix/client` | no | `m.homeserver.base_url` = `client_base_url` |
-| GET | `/.well-known/matrix/server` | no | `m.server` = `federation.public_host` or `<server_name>:443` |
+| GET | `/.well-known/matrix/server` | no | `m.server` = `federation.public_host`, or `server_name` with its port (443 if it has none) |
 | GET | `/versions` | no | `settings.spec_versions` (default `v1.1` to `v1.12`), empty `unstable_features` |
 | GET | `/v3/capabilities` | yes | Room versions (10 and 11 stable, 1 to 9 unstable), password/3PID/login-token changes disabled, display name and avatar changes enabled |
 | GET | `{prefix}/_fcs/v1/server` | no | Server name, version, base URL, federation mode, encryption, SSO, `dev_login`, `password_login`, `registration`, `password_min_length`, default room version |
@@ -88,6 +88,8 @@ token is required.
 | GET | `{prefix}/_fcs/v1/agents` | yes | Agent catalogue; only when the agents runtime is used (`agents/api.py`) |
 | GET, PUT, DELETE | `{prefix}/_fcs/v1/account/llm` | yes | The caller's own LLM provider for agents; only with the agents runtime. See `docs/agents.md` |
 | POST | `{prefix}/_fcs/v1/account/llm/models` | yes | The models a provider offers (also checks the key) |
+| GET | `{prefix}/_fcs/v1/account/connections` | yes | The company services the caller may connect, each with their connection (never the token); only with the agents runtime |
+| PUT, DELETE | `{prefix}/_fcs/v1/account/connections/{serviceId}` | yes | Connect a service (`token`, and `username` for basic auth; checked against the service first), or remove the connection |
 
 ### Login and session (`api/client/auth.py`)
 
@@ -102,7 +104,7 @@ token is required.
 | POST | `/v3/account/password` | yes | `auth.password_login` only. User-interactive auth with one `m.login.password` stage (the current password); `new_password`; `logout_devices` (default true) signs out the other devices |
 | POST | `/v3/refresh` | no | Rotates the refresh token. Reusing a consumed refresh token deletes all tokens of that device (401) |
 | POST | `/v3/logout` | yes | Deletes the current device and its tokens |
-| POST | `/v3/logout/all` | yes | Deletes all access and refresh tokens of the user |
+| POST | `/v3/logout/all` | yes | Deletes all access and refresh tokens and devices of the user |
 | GET | `/v3/account/whoami` | yes | `user_id`, `device_id`, `is_guest: false` |
 
 Login tokens and SSO state live in the bus cache (`bus.cache`), so with several
@@ -217,8 +219,7 @@ in `docs/media.md`. The admin API is in `api/admin.py`.
 
 These routes are not registered, so they return 404 `M_UNRECOGNIZED`:
 
-- Registration and passwords: `/register`, `/account/password`,
-  `/account/deactivate`, `/account/3pid*`, `/login/get_token`.
+- Accounts: `/account/deactivate`, `/account/3pid*`, `/login/get_token`.
 - End-to-end encryption: `/keys/*`, `/sendToDevice`, `/room_keys/*`.
   (`m.room.encryption` is also refused unless `settings.encryption = "allowed"`.)
 - Push rule changes (`/pushrules/global/...`), `/notifications`, pusher set.
@@ -464,6 +465,9 @@ servers, as `m.receipt` EDUs.
   account data, leaves, custom event types, public rooms and user directory,
   context and filters, capabilities/push rules/presence stubs.
 - `tests/integration/test_login.py`: SSO and token login.
+- `tests/integration/test_password_login.py`, `tests/integration/test_dev_login.py`:
+  password sign-in, registration, password changes, temporary users.
+- `tests/integration/test_spaces.py`: spaces and `/hierarchy`.
 - `tests/integration/test_app.py`: mounting under a prefix, well-known, error
   format, CORS.
 - `tests/integration/test_api_ops_fixes.py`: malformed input gives 400s,

@@ -33,7 +33,7 @@ Room event logic shared with the client API (persisting, state, auth rules, stat
 - Both run inside `MatrixServer.lifespan()`, which `install()` merges into the host app's lifespan.
 - `MatrixServer.transaction()` calls `federation.outbound.on_event(event)` for every event persisted in the transaction, after commit, when federation is enabled.
 
-`MatrixServer._mounts()` adds two sub-apps when the mode is not `disabled`: `/_matrix/key` (`api/keys.py`) and `/_matrix/federation` (version and server routers). Both are mounted at the host root, not under `client_prefix`, as is `/.well-known/matrix`. With `mode="disabled"` the federation paths return 404 (`tests/integration/test_app.py::test_federation_disabled_hides_federation_paths`).
+`MatrixServer._mounts()` adds two sub-apps when the mode is not `disabled`: `/_matrix/key` (`api/keys.py`) and `/_matrix/federation` (version, server and media routers). Both are mounted at the host root, not under `client_prefix`, as is `/.well-known/matrix`. With `mode="disabled"` the federation paths return 404 (`tests/integration/test_app.py::test_federation_disabled_hides_federation_paths`).
 
 ## Settings
 
@@ -73,7 +73,7 @@ SRV records are not consulted. The result of steps 3 to 5 is cached for an hour,
 - Records `fcs_federation_outgoing_requests{destination,endpoint,result}` and `fcs_federation_outgoing_request_duration_seconds{destination,endpoint}`. `endpoint_label()` keeps the first five path segments (`/_matrix/federation/v1/send`), so IDs don't end up in labels. `result` is the HTTP status or `error`.
 - Raises `FederationError(destination, message, status, body)` on transport errors and on any non-200 response. `FederationError.errcode` reads the Matrix `errcode` from the body.
 
-`get_json`, `put_json` and `post_json` are thin wrappers. `q()` percent-encodes a path segment.
+`get_json`, `put_json` and `post_json` are thin wrappers. `stream(destination, path, ...)` makes the same signed `GET` but yields the response with its body unread, whatever its status (used for federation media). `q()` percent-encodes a path segment.
 
 ## Authenticating incoming requests (`auth.py`)
 
@@ -98,7 +98,7 @@ Our key endpoint, `GET /_matrix/key/v2/server`, returns `MatrixServer.signed_ser
 1. Our own server name: our current key, or a key from `old_verify_keys` whose `expired_ts` is at or after `at_ts`; otherwise `KeyNotFoundError`. Our own keys are never fetched.
 2. The in-memory cache, if the cached validity covers `at_ts`.
 3. The `remote_server_keys` table, if the row was fetched less than `MAX_CACHE_MS` (24 h) ago and `expired_ts or valid_until_ts` covers `at_ts`.
-4. Otherwise `_fetch()`: an unsigned `GET /_matrix/key/v2/server` to the server itself, at most once per `MIN_REFETCH_MS` (60 s) per server. Fetch errors are logged, and the lookup ends with `KeyNotFoundError`.
+4. Otherwise `_fetch()`: an unsigned `GET /_matrix/key/v2/server` to the server itself, at most once per `MIN_REFETCH_MS` (60 s) per server. Fetch errors are logged, and the lookup ends with `KeyNotFoundError`; a response that fails `store_keys()` raises `SignatureError`.
 
 `store_keys()` checks that `server_name` matches, that the response is signed by at least one of its own `verify_keys`, and verifies those signatures. `valid_until_ts` is capped at now plus 7 days. Keys from `old_verify_keys` are kept with their `expired_ts`. The in-memory cache is updated at once; the database write runs as a background task, because the caller may be inside a write transaction (co-signing an invite) and SQLite has a single writer. There is no notary (perspective) server support: keys always come from the server itself.
 
@@ -227,7 +227,7 @@ Remote to local: `on_invite()` checks the room version, `ensure_not_blocked`, ve
 
 ## Backfill (`backfill.py`)
 
-A server that joins over federation gets the room's state but no timeline. `SyncService.messages()` (`services/sync.py`) triggers backfill when paginating backwards (`dir=b`), without `to`, the page has no `end` (history ran out locally), and `BackfillHandler.has_more()` is true; it then re-reads the page.
+A server that joins over federation gets the room's state but no timeline. `SyncService.messages()` (`services/sync.py`) triggers backfill when paginating backwards (`dir=b`), without `to`, the page has no `end` (history ran out locally), and `BackfillHandler.has_more()` is true; it then re-reads the page. So that clients page back at all, `/sync` marks the timeline of a newly joined room (or any room in an initial sync) `limited` when its first event is not the create event (`SyncService._joined_room`).
 
 - **Frontier** (`frontier()`): up to 5 timeline (non-outlier) events whose prev events are not in the timeline, oldest first. Empty once the create event is in the timeline.
 - **Servers** (`_servers()`): other servers with joined members that `allows()`, the room ID's server first.
@@ -323,11 +323,11 @@ The admin API (`/_fcs/admin/v1`) has `GET /federation/destinations` (per destina
 ## Tests
 
 - `tests/integration/test_federation.py`: invite, join and chat with EDUs; join by remote alias and invite rejection; uninvited join refused; catch-up after a partition; identical state resolution on both sides after a conflict; bans; agents with remote users; queued events surviving a restart.
-- `tests/integration/test_federation_backfill.py`: history backfilled after a join, origin down, tampered history not shown.
+- `tests/integration/test_federation_backfill.py`: history backfilled after a join, origin down, tampered history not shown, `/sync` marks the gap after a federated join.
 - `tests/integration/test_federation_fixes.py`: one regression test per fixed bug (#17–#28); `tests/unit/core/test_old_room_versions.py`: floats and large integers in room versions 1–5, `m.room.aliases`.
 - `tests/integration/test_security.py`: federation reads need a joined member; shut-down rooms stay closed to `make_join`/`send_join` and `/send`.
 - `tests/integration/test_admin.py`: `test_federation_destinations`, `test_retry_after_restart`.
 - `tests/integration/test_app.py`: federation version endpoint, disabled mode, settings. `tests/integration/test_observability.py`: federation spans and metrics.
-- Unit tests cover the building blocks used here (`tests/unit/core/`: signing spec vectors, auth rules, state resolution, redaction). Apart from `parse_pdu` in `test_old_room_versions.py`, there are no unit tests for the `federation/` package itself.
+- Unit tests cover the building blocks used here (`tests/unit/core/`: signing spec vectors, auth rules, state resolution, redaction). Apart from `parse_pdu` in `test_old_room_versions.py` and `federation/multipart.py` in `tests/unit/test_multipart.py`, there are no unit tests for the `federation/` package itself. Federation media is tested in `tests/integration/test_federated_media.py`.
 
 `fast_chat_server.testing.harness.FederationNetwork` runs several servers in one process through a `RoutingTransport`, with `partition()`, `heal()` and `settle()`. Its servers default to `mode="open"` and fast retries (0.05 s to 0.2 s).
