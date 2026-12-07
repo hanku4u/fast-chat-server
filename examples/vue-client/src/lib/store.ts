@@ -30,6 +30,14 @@ export const dialog = ref<null | "create" | "createSpace" | "explore" | "dm" | "
 /** The room the invite and settings dialogs act on (not always the open one). */
 export const dialogRoomId = ref<string | null>(null);
 export const toast = ref<{ text: string; error: boolean } | null>(null);
+/** On a phone the room list is a drawer over the conversation; this is whether it is open. */
+export const navOpen = ref(false);
+export function closeNav(): void {
+  navOpen.value = false;
+}
+export function toggleNav(): void {
+  navOpen.value = !navOpen.value;
+}
 
 let toastTimer: number | undefined;
 export function notify(text: string, error = false): void {
@@ -46,7 +54,14 @@ export function openRoom(roomId: string | null): void {
   currentRoomId.value = roomId;
   if (roomId) localStorage.setItem("fcs.room", roomId);
   view.value = "chat";
-  if (panel.value === "thread" || panel.value === "artifact") panel.value = "none";
+  // On a phone a panel covers the conversation instead of sitting beside it, so
+  // a room picked from the drawer should show itself. On a desktop the member
+  // list stays open and follows the new room.
+  if (panel.value === "thread" || panel.value === "artifact" || window.matchMedia("(max-width: 48rem)").matches) {
+    panel.value = "none";
+  }
+  // On a phone the room list covers the room: picking one puts it away.
+  closeNav();
 }
 
 /** The artifact panel's width in pixels, set by dragging its edge (null: about

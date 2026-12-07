@@ -368,4 +368,20 @@ h3 { margin: 0; font-size: 1rem; overflow: hidden; text-overflow: ellipsis; whit
 .csv th, .csv td { border: 1px solid var(--border-strong); padding: 0.3rem 0.6rem; text-align: left; vertical-align: top; }
 .csv th { background: var(--panel-alt); font-weight: 600; position: sticky; top: 0; }
 .pad { padding: 1rem; }
+
+/* Phones: the document is a full-screen sheet: no resize edge, and its header
+   wraps rather than pushing the actions off the screen. */
+@media (max-width: 48rem) {
+  .panel { position: fixed; inset: 56px 0 0; z-index: 30; border-left: none; }
+  .resize-handle { display: none; }
+  header { height: auto; min-height: 48px; flex-wrap: wrap; row-gap: 0.35rem; padding: 0.4rem 0.6rem; }
+  h3 { flex: 1 1 60%; }
+  header .small { padding: 0.4rem 0.6rem; }
+  .meta { padding: 0.45rem 0.75rem; gap: 0.4rem 0.75rem; }
+  .doc { padding: 1rem 0.85rem 2rem; }
+  .plain { padding: 0.75rem; }
+  .csv { padding: 0.5rem; overflow-x: auto; }
+  .editor { padding: 0.6rem 0.75rem max(0.75rem, env(safe-area-inset-bottom)); }
+  .editor textarea { font-size: 1rem; }
+}
 </style>

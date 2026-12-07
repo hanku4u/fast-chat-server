@@ -217,4 +217,13 @@ h4 { margin: 1.1rem 0.5rem 0.3rem; font-size: 0.72rem; text-transform: uppercase
 .id { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.72rem; }
 .more { display: none; }
 .member:hover .more, .member:focus-within .more { display: block; }
+
+/* Phones: the member list is a full-screen sheet, and its menu button is
+   always visible (there is no hover). */
+@media (max-width: 48rem) {
+  .panel { position: fixed; inset: 56px 0 0; z-index: 30; border-left: none; }
+  .member { padding: 0.5rem; }
+  .more { display: block; padding: 0.4rem 0.5rem; }
+  .body { padding: 0 0.65rem max(1rem, env(safe-area-inset-bottom)); }
+}
 </style>

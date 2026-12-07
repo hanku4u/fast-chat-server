@@ -233,4 +233,14 @@ textarea:focus { border: none; }
 .suggestions { position: absolute; bottom: calc(100% - 0.5rem); left: 1rem; right: 1rem; list-style: none; margin: 0; padding: 0.4rem; background: var(--elevated); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow); z-index: 3; }
 .suggestions li { padding: 0.4rem 0.5rem; border-radius: 4px; cursor: pointer; }
 .suggestions li.active, .suggestions li:hover { background: var(--hover); }
+
+/* Phones: tighter side padding, finger-sized attach and send, and clear of the
+   home indicator. 16px text (style.css) stops iOS zooming on focus. */
+@media (max-width: 48rem) {
+  .composer { padding: 0 0.6rem max(0.75rem, env(safe-area-inset-bottom)); }
+  .inputs { border-radius: 10px; }
+  .attach { width: 2.5rem; height: 2.5rem; }
+  .send { min-width: 2.5rem; min-height: 2.5rem; }
+  .suggestions { left: 0.6rem; right: 0.6rem; bottom: calc(100% - 0.25rem); }
+}
 </style>

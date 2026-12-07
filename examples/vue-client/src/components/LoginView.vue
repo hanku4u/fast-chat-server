@@ -165,4 +165,9 @@ h1 { margin: 0.5rem 0; font-size: 1.5rem; }
 .facts { display: flex; justify-content: center; gap: 1.25rem; margin: 0.5rem 0; }
 .facts dt { font-weight: 600; }
 .facts dd { margin: 0; }
+
+@media (max-width: 30rem) {
+  .card { padding: 1.75rem 1.25rem; }
+  .facts { flex-wrap: wrap; gap: 0.4rem 1rem; }
+}
 </style>

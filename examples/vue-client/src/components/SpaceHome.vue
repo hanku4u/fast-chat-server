@@ -5,7 +5,7 @@ import { computed, ref } from "vue";
 import UserAvatar from "./UserAvatar.vue";
 import { errorText, me, serverOf, track } from "../lib/session";
 import { canManageRooms, hierarchyError, spaceRooms } from "../lib/spaces";
-import { canInvite, dialog, notify, openRoom, openRoomDialog } from "../lib/store";
+import { canInvite, dialog, navOpen, notify, openRoom, openRoomDialog, toggleNav } from "../lib/store";
 
 const props = defineProps<{ space: Room }>();
 const c = me();
@@ -63,6 +63,15 @@ async function join(roomId: string): Promise<void> {
         <p class="small muted">{{ info.members }} {{ info.members === 1 ? "member" : "members" }} · {{ rooms.length }} {{ rooms.length === 1 ? "room" : "rooms" }}</p>
       </div>
       <div class="row actions">
+        <button
+          class="icon nav-toggle"
+          aria-label="Open room list"
+          aria-controls="room-list"
+          :aria-expanded="navOpen"
+          @click="toggleNav"
+        >
+          <span aria-hidden="true">☰</span>
+        </button>
         <button v-if="canInvite(space)" class="primary" @click="openRoomDialog('invite', space.roomId)">＋ Invite people</button>
         <button v-if="canManageRooms(space)" @click="dialog = 'create'">Create a room</button>
         <button class="icon" aria-label="Space settings" title="Space settings" @click="openRoomDialog('settings', space.roomId)">⚙</button>
@@ -108,4 +117,14 @@ h2 { font-size: 0.75rem; text-transform: uppercase; color: var(--muted); margin:
 .room:hover { background: var(--hover); }
 .hash { font-size: 1.4rem; color: var(--muted); width: 1.5rem; text-align: center; }
 .name { font-weight: 600; color: var(--strong); }
+.nav-toggle { display: none; }
+
+@media (max-width: 48rem) {
+  .space-home { padding: 1.25rem 1rem; }
+  .hero { gap: 0.8rem; padding-bottom: 1rem; }
+  h1 { font-size: 1.35rem; }
+  .actions { width: 100%; }
+  .nav-toggle { display: inline-flex; font-size: 1.15rem; padding: 0.4rem 0.5rem; }
+  .room { gap: 0.6rem; padding: 0.7rem 0.4rem; }
+}
 </style>

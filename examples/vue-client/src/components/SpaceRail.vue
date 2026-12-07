@@ -92,4 +92,19 @@ const badge = (n: number) => (n > 99 ? "99+" : String(n));
   box-shadow: 0 0 0 3px var(--bg); pointer-events: none;
 }
 .divider { width: 32px; height: 2px; border-radius: 1px; background: var(--border-strong); flex-shrink: 0; }
+
+/* Phones: the rail becomes a strip across the top of the conversation. */
+@media (max-width: 48rem) {
+  .rail {
+    flex-direction: row; align-items: center; gap: 6px;
+    height: 56px; padding: 0 8px; overflow-x: auto; overflow-y: hidden;
+    border-bottom: 1px solid var(--border);
+  }
+  .slot { width: auto; flex-shrink: 0; }
+  .space { width: 40px; height: 40px; font-size: 1.2rem; }
+  .action { font-size: 1.3rem; }
+  .divider { width: 2px; height: 28px; }
+  .pill { display: none; }
+  .count { right: -4px; bottom: -3px; }
+}
 </style>

@@ -230,8 +230,8 @@ export class Session {
     this.expected.push(pattern);
   }
 
-  async login(base, user, name) {
-    const ctx = await this.browser.newContext({ viewport: { width: 1400, height: 860 } });
+  async login(base, user, name, contextOptions = { viewport: { width: 1400, height: 860 } }) {
+    const ctx = await this.browser.newContext(contextOptions);
     const page = await ctx.newPage();
     page.on("pageerror", (e) => this.errors.push(`${user}: ${e.message}`));
     page.on("response", (r) => {
@@ -245,7 +245,8 @@ export class Session {
     await page.goto(base);
     await page.getByRole("button", { name: "Sign in with GitLab" }).click();
     await page.getByRole("link", { name: new RegExp(name) }).click();
-    await page.getByText("Rooms", { exact: true }).waitFor({ timeout: 20000 });
+    // The room list is a drawer on a phone: it is attached, but hidden until opened.
+    await page.getByText("Rooms", { exact: true }).waitFor({ state: contextOptions.hasTouch ? "attached" : "visible", timeout: 20000 });
     this.pages.push({ user, page });
     return page;
   }

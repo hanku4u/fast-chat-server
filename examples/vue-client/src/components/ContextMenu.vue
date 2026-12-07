@@ -88,4 +88,10 @@ button.destructive:hover:not(:disabled), button.destructive:focus-visible { back
 .label { flex: 1; }
 .icon-slot { width: 1rem; text-align: center; opacity: 0.8; }
 .separator { height: 1px; background: var(--border); margin: 0.3rem 0.25rem; }
+
+/* Phones: taller rows, so each item is a comfortable tap target. */
+@media (max-width: 48rem) {
+  .menu { min-width: 13rem; max-height: 70vh; max-height: 70dvh; overflow-y: auto; }
+  button { padding: 0.7rem 0.6rem; }
+}
 </style>

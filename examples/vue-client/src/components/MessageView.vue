@@ -33,6 +33,13 @@ const c = me();
 const target = inject<ComposerTarget>(COMPOSER)!;
 const QUICK = ["👍", "❤️", "😄", "🎉", "👀", "✅"];
 const showPicker = ref(false);
+/** On a phone there is no hover: a tap on a message shows its actions. */
+const toolsOpen = ref(false);
+
+function toggleTools(e: MouseEvent): void {
+  if ((e.target as HTMLElement).closest("a, button, img, input, textarea, select")) return;
+  toolsOpen.value = !toolsOpen.value;
+}
 
 const senderName = computed(() => {
   track();
@@ -151,7 +158,8 @@ function readerName(userId: string): string {
   <article
     :id="`msg-${item.id}`"
     class="message"
-    :class="{ continuation, pending: item.pending, notice: item.msgtype === 'm.notice', agent: fromAgent, mine }"
+    :class="{ continuation, pending: item.pending, notice: item.msgtype === 'm.notice', agent: fromAgent, mine, 'tools-open': toolsOpen }"
+    @click="toggleTools"
   >
     <div class="gutter">
       <UserAvatar v-if="!continuation" :name="senderName" :mxc="senderAvatar" :size="40" :agent="fromAgent" />
@@ -312,4 +320,25 @@ function readerName(userId: string): string {
 .message:hover .toolbar, .toolbar:focus-within { display: flex; }
 .picker-wrap { position: relative; }
 .picker { position: absolute; right: 0; top: 1.9rem; display: flex; background: var(--elevated); border: 1px solid var(--border); border-radius: 6px; padding: 0.15rem; z-index: 5; box-shadow: var(--shadow); }
+
+/* Phones: narrower gutters, and the actions appear under the message on a tap
+   instead of on hover. */
+@media (max-width: 48rem) {
+  .message { flex-wrap: wrap; gap: 0.6rem; padding: 0.2rem 0.75rem; }
+  .gutter { width: 32px; }
+  .body { font-size: 15px; line-height: 1.4; }
+  .hover-time { display: none; }
+  .toolbar { position: static; display: none; flex-basis: 100%; margin: 0.35rem 0 0 calc(32px + 0.6rem); width: fit-content; box-shadow: none; }
+  .message.tools-open .toolbar { display: flex; }
+  .toolbar .icon { padding: 0.45rem 0.55rem; font-size: 1rem; }
+  .picker { top: auto; bottom: 2.4rem; }
+  .quote { max-width: none; white-space: normal; }
+  .image img { max-height: 16rem; }
+  .artifact-card { max-width: 100%; }
+  .readers { justify-content: flex-start; }
+}
+@media (hover: none) {
+  .message:hover .toolbar { display: none; }
+  .message.tools-open .toolbar { display: flex; }
+}
 </style>

@@ -95,8 +95,9 @@
 }
 
 * { box-sizing: border-box; }
-body { margin: 0; }
-#app { height: 100vh; }
+html, body { height: 100%; -webkit-text-size-adjust: 100%; }
+body { margin: 0; overscroll-behavior-y: none; }
+#app { height: 100vh; height: 100dvh; }
 a { color: var(--accent-text); }
 h1, h2, h3, h4, h5 { color: var(--strong); }
 
@@ -203,3 +204,15 @@ table.data th { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0
 .md th { background: var(--panel-alt); font-weight: 600; }
 .md hr { border: none; border-top: 1px solid var(--border); margin: 0.6rem 0; }
 .md a.mention { background: var(--accent-soft); color: var(--accent-text); border-radius: 3px; padding: 0 0.2rem; font-weight: 500; text-decoration: none; }
+
+/* Phones: comfortable tap targets and readable form fields. 16px is the size
+   iOS needs to stop zooming the page when an input is focused. */
+@media (max-width: 48rem) {
+  input, textarea, select { font-size: 16px; }
+  button.icon { min-width: 2.25rem; min-height: 2.25rem; }
+  table.data { display: block; overflow-x: auto; }
+  /* Admin filter fields are sized for a desktop table; give them the width they have. */
+  .admin .filters input:not([type="checkbox"]),
+  .admin .search { width: 100% !important; }
+  .toast { bottom: max(1rem, env(safe-area-inset-bottom)); width: max-content; max-width: calc(100vw - 2rem); }
+}
