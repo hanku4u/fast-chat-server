@@ -16,8 +16,10 @@ This page is the map. Each subsystem has its own page; see the
                            |
    api/      FastAPI routers: client, media, fcs, admin, federation, keys, well-known
                            |
-   services/ business logic: auth, sso, rooms, events, state, sync, ephemeral,
-             media, admin, notifier, serialize
+   services/ business logic: auth, sso, passwords, rooms, spaces, events, state,
+             sync, ephemeral, media, remote_media, admin, notifier, serialize,
+             llm_providers, connections, secrets
+   media_store/ where media files live: local disk or S3
    federation/ server-to-server: client, keyring, inbound, outbound, membership, backfill
    agents/   Pydantic AI runtime (optional extra)
                            |
@@ -50,11 +52,12 @@ constructor but opens no connections. Runtime resources are created in
 | Bus (memory or Redis) | `create_bus(redis_url, namespace=server_name)` | `server.bus` |
 | Outgoing HTTP client (GitLab, federation) | `httpx.AsyncClient(transport=http_transport)` | `server.http` |
 | Sync notifier | `StreamNotifier(bus).start()` | `server.notifier` |
-| Typing tracker, federation sender | `typing.start()`, `federation.start()` | |
+| Media background tasks, typing tracker, federation sender | `media.start()`, `typing.start()`, `federation.start()` | |
 | Extension startup hooks | `on_startup(hook)` (the agent runtime uses this) | |
 
-Accessing `server.db` before startup raises `RuntimeError`. `shutdown()` runs
-hooks in reverse, stops federation and typing, flushes tracing, then closes the
+Accessing `server.db` before startup raises `RuntimeError`. `shutdown()` calls
+`begin_shutdown()`, runs hooks in reverse, stops federation, typing and media,
+closes the AI provider and connection clients, flushes tracing, then closes the
 notifier, HTTP client, bus and database. A hook that raises is logged and the
 other hooks still run; the later steps are not wrapped the same way. If
 `startup()` fails part-way (Redis unreachable, a hook raising), it calls
@@ -83,8 +86,9 @@ rather than one router. `_mounts()` builds them:
 - `install(host, client_prefix="/chat")` inserts these routes at the *front* of
   the host's route list (so a host catch-all cannot shadow them) and wraps the
   host's lifespan so the Matrix server starts first and stops last.
-- `asgi_app` returns a standalone FastAPI app with the same routes and no prefix.
-  `fcs run` uses it.
+- `asgi_app` returns a standalone FastAPI app with the same routes and no prefix,
+  plus the bundled web client at `/` when `web_client` is on and the client is
+  in the install (`web.py`). `fcs run` uses it.
 - A server can be served one way only; a second call raises `RuntimeError`.
 - **Shutdown.** Web servers (uvicorn, gunicorn) shut down gracefully: they wait for
   running requests, then cancel what is left after their timeout, which logs a
@@ -162,7 +166,8 @@ function names.
 
 One `MatrixServer` per process. With Postgres and Redis, several processes can
 serve the same server name: the database is the source of truth, and the bus
-carries sync wake-ups and SSO login state between them. Some state is still
+carries sync wake-ups and short-lived shared state (SSO logins, login tokens,
+failed password attempts) between them. Some state is still
 per process (typing notifications, federation sender queues and EDUs, agent job
 ordering, the backfill retry timer); see [bus.md](bus.md) and the [roadmap](ROADMAP.md). SQLite is single
 process only: it uses a process-level write lock.
@@ -185,5 +190,6 @@ tests/
   e2e/              matrix-js-sdk against real server processes
 examples/vue-client Vue 3 + matrix-js-sdk example web client, with browser tests
 examples/demo       host app with demo agents that serves the client; two-server compose file
+examples/company_tools  example agent tools for GitLab, Jira and Confluence
 docs/               this documentation
 ```

@@ -20,6 +20,8 @@ client and federate like any other event.
 | `agents/agent.py` | `MatrixAgent`: configuration plus the wrapped `pydantic_ai.Agent` |
 | `agents/triggers.py` | `Trigger`, `TriggerInput` and the `on.*` constructors |
 | `agents/context.py` | `AgentContext` (`ctx.deps` in tools) and `RoomHandle` |
+| `agents/artifacts.py` | `Artifact`, `Editor`: documents shared in a room, their versions and who is editing them |
+| `agents/documents.py` | The `create_document`, `update_document` and `read_document` tools and the documents part of the instructions (`artifacts=True`) |
 | `agents/formatting.py` | Markdown to the HTML `formatted_body` of agent messages |
 | `agents/history.py` | room events to Pydantic AI `ModelMessage`s |
 | `agents/runtime.py` | `AgentRuntime`: provisioning, dispatch, runs, approvals, run records |
@@ -52,7 +54,10 @@ already mounted app), so `matrix.agents` may be first used before or after
 `register()` sets `agent.user_id` to `@<localpart>:<server_name>` and raises
 `ValueError` if that user ID is already registered. Registering after startup is
 supported by the runtime (it provisions the user in the background), but only if
-the runtime already existed before startup.
+the runtime already existed before startup. At startup (or on a later
+`register()`), an agent whose `connections` aren't in `agents.connections`, or
+one on people's providers without `agents.credentials_key`, raises
+`RuntimeError`.
 
 ## `MatrixAgent`
 
@@ -95,8 +100,9 @@ without arguments, so the full Pydantic AI tool API applies, including
 
 Other members used by the runtime and the catalogue: `model_name` (the model's
 `model_name` attribute, or `str(model)`), `room_allowed(room_id)`,
-`build_app_deps(ctx)` and `tools_summary()` (name, description and
-`requires_approval` for every tool in the agent's toolsets).
+`build_app_deps(ctx)`, `extra_toolsets()` (the document tools, with
+`artifacts=True`) and `tools_summary()` (name, description and
+`requires_approval` for every tool in the agent's toolsets and its extra ones).
 
 ## Triggers (`triggers.py`)
 
@@ -133,7 +139,8 @@ server can have both.
 ### Setting up
 
 The operator sets `agents.credentials_key` (32 random bytes, base64:
-`openssl rand -base64 32`), which encrypts the keys people save. The server
+`openssl rand -base64 32`, or `agents.credentials_key_file` holding them),
+which encrypts the keys people save. The server
 refuses to start without it when any agent uses `user`. Then they choose what
 people may pick (`docs/configuration.md`, `agents`):
 
@@ -181,7 +188,7 @@ if the agent has `trust_remote_users`).
   XChaCha20-Poly1305 under `agents.credentials_key`, with the user ID as
   associated data (a row copied to another user doesn't decrypt).
 - Never returned by any API once saved: the account API shows the last four
-  characters, the admin API not even those. They are not in logs, run records,
+  characters (keys of 8 characters or more), the admin API not even those. They are not in logs, run records,
   traces or messages.
 - A saved key is only sent to the base URL it was saved with. Changing the
   provider or base URL needs the key again; leaving `api_key` out then means "no
@@ -269,8 +276,9 @@ Atlassian sites take `basic` with the person's email and an API token.
 In their settings, people paste a personal access token per service (plus a
 user name for `basic` services). The server sends it to `check_path` first: a
 200 saves it and shows who it belongs to ("Connected as Alice Anders (alice)",
-from `displayName`, `name`, `username` or `email` in the answer); a 401 or 403
-refuses it. Services without a `check_path` take the token unchecked.
+from `displayName`, `name`, `username`, `emailAddress` or `email` in the answer); a 401 or 403
+refuses it. The check waits `agents.test_timeout_seconds` (15). Services without
+a `check_path` take the token unchecked.
 
 ### Writing tools
 
@@ -328,6 +336,7 @@ asked (the original requester, on a run resumed after an approval):
   the run stops and the person is asked to connect again. Other statuses,
   including 403 (no permission for that resource), are the tool's to handle.
 - Requests time out after `agents.connection_timeout_seconds` (30).
+- An id that isn't in `agents.connections` raises `LookupError`.
 
 ### People who haven't connected
 
@@ -390,7 +399,8 @@ agent catalogue.
 | PUT | `/account/connections/{id}` | Body `{"token", "username"?}`: checks the token with the service, then saves it. Leave `token` out to check the saved one again (and change the user name). Response `{"connection": {...}}` |
 | DELETE | `/account/connections/{id}` | `{"removed": bool}` |
 
-Errors: `404 M_NOT_FOUND` for a service that isn't configured; `400
+Errors: `404 M_NOT_FOUND` for a service that isn't configured (or without
+`agents.credentials_key`); `400
 M_INVALID_PARAM` for a missing or malformed token or user name; `400
 M_FORBIDDEN` when the service refuses the token; `400 M_UNKNOWN` when it can't
 be reached or answers with another error.
@@ -632,7 +642,8 @@ For each event:
    checked against pending approvals first (see below). A thread message whose
    relation has `is_falling_back: true` is not a reply: its `m.in_reply_to` is
    only the fallback for clients without threads.
-4. **Triggers.** For each agent that is joined to the room, allowed in it, and
+4. A new version of a document ([Documents](#documents-artifacts)) is ignored.
+5. **Triggers.** For each agent that is joined to the room, allowed in it, and
    trusts the sender, the first matching trigger starts a run, unless the agent
    is rate-limited in that room.
 
@@ -689,7 +700,7 @@ Each run inserts a row in `agent_runs` (`storage/models.py`) with status
 | `paid_by` | `server` (the agent's own model) or `user` (the requester's provider) |
 | `input_tokens`, `output_tokens`, `requests`, `tool_calls` | From Pydantic AI usage, added up across the original and resumed parts of a run |
 | `active_ms` | Time spent running, added up across the parts of a run; the wait for an approval is not included |
-| `error` | `repr()` of the exception, `"cancelled"`, `"interrupted"` or `"could not send the approval request"` |
+| `error` | `repr()` of the exception, `"cancelled"`, `"interrupted"`, `"could not send the approval request"`, `"no provider"` or `"needs connection <id> (<reason>)"` |
 | `created_ts`, `finished_ts` | Milliseconds |
 
 On failure, the agent sends an `m.notice` "Sorry, something went wrong while
@@ -944,6 +955,8 @@ put their approval back (see Approvals).
 | `test_requester_can_deny` | Deny by reply from the requester |
 | `test_failures_are_reported_and_recorded` | Error notice and `AgentRun` error record |
 | `test_allowed_rooms_and_agent_profile` | `allowed_rooms`, profile provisioning |
+| `test_answers_carry_their_markdown_as_html` | `formatted_body` for answers with formatting, escaped raw HTML |
+| `test_markdown_can_be_turned_off` | `markdown=False` |
 | `test_tools_send_files_next_to_the_answer` | `send_file`: thread, content types, image sizes, downloads, upload limits |
 | `test_agents_leave_documents_alone_while_someone_edits` | Editing sessions: who edits (earliest first, expiry, stopping), `update_document` refused, the instructions' mark |
 | `test_agents_write_documents_and_work_from_the_latest_version` | `artifacts=True`: the document tools, a person's new version in the instructions, history lines, tool errors, redacted versions |

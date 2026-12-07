@@ -26,9 +26,9 @@ please fix the page.
 | [core.md](core.md) | `core/`: canonical JSON, signing, hashing, redaction, room versions, auth rules, state resolution v2 |
 | [storage.md](storage.md) | `storage/`: `Database` on SQLite and Postgres, models, streams, Alembic migrations |
 | [bus.md](bus.md) | `bus/`: in-memory and Redis/Dragonfly pub/sub and cache |
-| [authentication.md](authentication.md) | `services/sso.py`, `services/auth.py`, `api/client/auth.py`: GitLab SSO, groups, tokens, devices |
+| [authentication.md](authentication.md) | `services/sso.py`, `services/auth.py`, `services/passwords.py`, `api/client/auth.py`: GitLab SSO, groups, passwords, dev login, tokens, devices |
 | [events-and-state.md](events-and-state.md) | `services/events.py`, `state.py`, `serialize.py`, `notifier.py`: the event pipeline and state storage |
-| [client-api.md](client-api.md) | `api/client/`, `services/rooms.py`, `sync.py`, `ephemeral.py`: the Client-Server API |
+| [client-api.md](client-api.md) | `api/client/`, `services/rooms.py`, `spaces.py`, `sync.py`, `ephemeral.py`: the Client-Server API |
 | [media.md](media.md) | `services/media.py`, `services/remote_media.py`, `media_store/`, `api/media.py`: uploads and downloads, local and S3 storage, media from other servers |
 | [federation.md](federation.md) | `federation/`, `api/federation/`, `api/keys.py`: the Server-Server API |
 | [agents.md](agents.md) | `agents/`, `services/llm_providers.py`, `services/connections.py`: Pydantic AI agents as Matrix users, on the server's model or each person's own provider, acting with people's own access to company services |

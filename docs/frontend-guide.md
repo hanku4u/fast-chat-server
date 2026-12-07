@@ -1,6 +1,7 @@
 # Frontend guide (Vue + matrix-js-sdk)
 
-fast-chat-server ships no UI. Frontend teams build their own clients against the
+Released packages bundle the example web client (`fcs run` serves it at `/`),
+but nothing ties you to it: frontend teams can build their own clients against the
 standard [Matrix Client-Server API](https://spec.matrix.org/latest/client-server-api/)
 with [`matrix-js-sdk`](https://github.com/matrix-org/matrix-js-sdk). Two runnable
 references cover everything below. The end-to-end test in `tests/e2e/js/e2e.mjs`
@@ -36,7 +37,10 @@ There are no passwords.
 
 ## Login (GitLab SSO)
 
-Login is a browser redirect flow. No passwords are handled by your app.
+With GitLab, login is a browser redirect flow: your app handles no passwords.
+(Servers with `auth.password_login` on also accept `m.login.password`, and
+`POST /register` when `auth.registration` is `open`; `GET /_fcs/v1/server` says
+which. Repeated failed passwords for a user name get 429 `M_LIMIT_EXCEEDED`.)
 
 ```ts
 import * as sdk from "matrix-js-sdk";
@@ -111,7 +115,8 @@ SDK's events; making the client itself reactive is slow and breaks the SDK.
 | Sync | `/sync` long-polling with filters (timeline limit, room lists) |
 | Ephemeral | typing (`sendTyping`), read receipts (`sendReadReceipt`), read markers |
 | Users | profiles (`setDisplayName`, `setAvatarUrl`), user directory search, account data (global and per room) |
-| Devices | `getDevices`, `setDeviceDetails`, `deleteDevice` (no user-interactive auth), `logout` |
+| Devices | `getDevices`, `setDeviceDetails`, `deleteDevice` (no user-interactive auth), `logout`, `logout/all` |
+| Password | `setPassword` (`/account/password`, with the current password; only with `auth.password_login`) |
 | Media | `uploadContent` (limit from `getMediaConfig()`, optionally a per-user quota; both give 413 `M_TOO_LARGE`); download with **authenticated** media (`mxcUrlToHttp(..., useAuthentication=true)` and an `Authorization` header) |
 | Spaces | `createRoom` with `creation_content: {type: "m.space"}`, `m.space.child` / `m.space.parent` state, the `restricted` join rule, `getRoomHierarchy` |
 | Directory | `getRoomIdForAlias`, `createAlias`, `deleteAlias`, `publicRooms` (with `generic_search_term`), `setRoomDirectoryVisibility` (needs the power level for `m.room.canonical_alias`, 50 by default) |
@@ -196,8 +201,8 @@ Mounted next to the client API (`<base_url>/_fcs/v1`):
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /_fcs/v1/server` | server name, version, client base URL, federation mode, SSO and encryption settings, which sign-in methods are on (`password_login`, `registration`, `dev_login`), default room version |
-| `GET /_fcs/v1/account` | how the signed-in user signs in: `has_password`, `identity_providers` |
+| `GET /_fcs/v1/server` | server name, version, client base URL, federation mode, SSO and encryption settings, which sign-in methods are on (`password_login`, `registration`, `dev_login`), `password_min_length`, default room version |
+| `GET /_fcs/v1/account` | the signed-in user (`user_id`, `admin`) and how they sign in: `has_password`, `identity_providers` |
 | `GET /_fcs/v1/agents` | LLM agents on this server (when agents are enabled); `credentials: "user"` marks agents that run on the caller's own AI provider, and `provider_configured` says whether the caller has one |
 | `GET/PUT/DELETE /_fcs/v1/account/llm`, `POST .../models` | The caller's own AI provider for those agents; see [`agents.md`](agents.md#account-api) |
 | `GET /_fcs/v1/account/connections`, `PUT/DELETE .../{service}` | The caller's connections to company services (GitLab, Jira, ...) that agents use to act as them. In the agent catalogue, `connections` lists the services an agent needs (with `connected`), and `approval_by: "requester"` means only the person who asked can approve its tool calls; see [`agents.md`](agents.md#connections-to-company-services) |

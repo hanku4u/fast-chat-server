@@ -24,7 +24,7 @@ The layering rule (from `docs/PLAN.md`) is `api → services → (core, storage,
 | `core/signing.py` | Appendix "Signing JSON" | `SigningKey`, `VerifyKey`, `sign_json`, `verify_signed_json`, `load_or_create_signing_key`, `SignatureError` |
 | `core/hashing.py` | "Signing events": content hash, reference hash, event IDs | `compute_content_hash`, `add_content_hash`, `check_content_hash`, `compute_reference_hash`, `compute_event_id`, `sign_event`, `hash_and_sign_event`, `HashMismatchError` |
 | `core/redaction.py` | "Redactions" (per room version) | `redact_event` |
-| `core/room_versions.py` | Room version feature flags | `RoomVersion`, `EventFormat`, `StateResAlgorithm`, `KNOWN_ROOM_VERSIONS`, `CREATABLE_ROOM_VERSIONS`, `DEFAULT_ROOM_VERSION`, `get_room_version`, `UnsupportedRoomVersionError` |
+| `core/room_versions.py` | Room version feature flags | `RoomVersion`, `EventFormat`, `StateResAlgorithm`, `Stability`, `KNOWN_ROOM_VERSIONS`, `CREATABLE_ROOM_VERSIONS`, `DEFAULT_ROOM_VERSION`, `get_room_version`, `UnsupportedRoomVersionError` |
 | `core/auth_rules.py` | Room versions → "Authorization rules" | `check_auth_rules`, `auth_types_for_event`, `get_user_power_level`, `get_named_level`, `get_send_level`, `AuthError` |
 | `core/state_res.py` | State resolution v2 | `resolve_state`, `auth_chain`, `is_power_event`, `MissingEventError` |
 | `core/redirects.py` | Not Matrix: SSO `redirectUrl` allowlist | `redirect_url_allowed`, `check_redirect_pattern` |
@@ -139,8 +139,9 @@ recording `events.redacted_by`) is not in `core`: see `_apply_redaction` and
 
 ## Room versions (`core/room_versions.py`)
 
-`RoomVersion` is a frozen dataclass of feature flags: `event_format`, `state_res`,
-`enforce_key_validity`, `strict_canonicaljson`, `special_case_aliases`, `knock`,
+`RoomVersion` is a frozen dataclass of its `identifier`, a `stability`
+(`Stability`, always `STABLE` and not read anywhere) and feature flags:
+`event_format`, `state_res`, `enforce_key_validity`, `strict_canonicaljson`, `special_case_aliases`, `knock`,
 `restricted_join_rule`, `join_authorised_via_redaction`, `knock_restricted`,
 `integer_power_levels`, `v11_redaction_rules`, `implicit_room_creator` and
 `redacts_in_content`. `_version(identifier, number)` derives the flags from the

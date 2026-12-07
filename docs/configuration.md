@@ -63,6 +63,12 @@ environment only.
   ID.
 - `auth.sso_redirect_allowlist`: each pattern is checked by
   `core.redirects.check_redirect_pattern` (see below).
+- `media.backend = "s3"` needs `media.s3.bucket`; `media.s3.prefix` must not
+  start with `/`.
+- `agents.credentials = "user"`, or any `agents.connections`, needs
+  `agents.credentials_key` or `agents.credentials_key_file`.
+- `agents.allowed_base_urls` and each connection's `base_url` must be `http(s)`
+  URLs (a trailing `/` is stripped); connection ids must be unique.
 
 The property `Settings.federation_public_host` returns `federation.public_host`
 if set, else `{host}:{port or 443}` from `server_name`.
@@ -367,7 +373,7 @@ image is based on `python:3.13-slim`:
 1. Installs `uv==0.11.32` from PyPI with pip.
 2. Copies `pyproject.toml`, `uv.lock`, `README.md` and `src/`, then runs
    `uv sync --frozen --no-dev --extra all` (Postgres, Redis, uvicorn, testing
-   helpers, agents, metrics, tracing).
+   helpers, agents, metrics, tracing, S3).
 3. Copies `examples/demo` (the demo host app) and the built client to
    `/app/web`, and sets `DEMO_WEB_DIR=/app/web` for it. See
    `examples/demo/README.md`.
@@ -469,3 +475,6 @@ with it.
   name, room version and allowlist entry.
 - `tests/unit/test_cli.py`: `gen-key` to stdout, `gen-key -o` mode `0600` and
   refusal to overwrite, `migrate` against a SQLite file, `retire-key` output.
+- `tests/integration/test_password_login.py::test_cli_user_commands`: `fcs user`.
+- `tests/integration/test_media.py`: `fcs media copy-from-local`, `check` and
+  `purge-remote`.

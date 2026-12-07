@@ -76,7 +76,7 @@ wants to run, with its arguments, and waits for a ✅ or ❌.
 
 With connections, a change is made **as the person who asked**, so only they
 should approve it. That's the default on agents with `connections=[...]`
-(`approval_by="requester"`); others in the room can still deny. On agents that
+(`approval_by="requester"`); others with `approval_power_level` can still deny. On agents that
 ask for connections from their tools, set it yourself:
 
 ```python

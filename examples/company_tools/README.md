@@ -34,7 +34,8 @@ your project folder, then add to `env.sh`:
 # Encrypts the tokens people save (make it once: openssl rand -base64 32).
 export FCS_AGENTS__CREDENTIALS_KEY=...
 
-# Your services. Leave out the ones you don't have.
+# Your services. Leave out the ones you don't have; keep these ids, which
+# app.py uses to pick each service's tools.
 export FCS_AGENTS__CONNECTIONS='[
   {"id": "gitlab", "kind": "gitlab", "base_url": "https://gitlab.corp.example",
    "token_url": "https://gitlab.corp.example/-/user_settings/personal_access_tokens"},

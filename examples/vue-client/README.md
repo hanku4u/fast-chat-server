@@ -8,8 +8,10 @@ federating servers and scripted agents.
 
 - **Sign-in** with GitLab SSO, using refresh tokens (legacy `/v3/refresh`;
   matrix-js-sdk only refreshes OAuth 2 tokens itself). Sign out of this device or
-  everywhere. When the server has `auth.dev_login` on (local development),
-  "Continue as a temporary user" signs in as a new user with a random name.
+  everywhere. When the server has `auth.password_login` on, sign in with a user
+  name and password, and sign up when `auth.registration` is `open`. When the
+  server has `auth.dev_login` on (local development), "Continue as a temporary
+  user" signs in as a new user with a random name.
 - **Rooms:** create (public or private, with invites), explore and join from the
   room directory, accept or decline invites, direct chats, leave.
 - **Messages:**
@@ -40,7 +42,7 @@ federating servers and scripted agents.
   space's home page. Space settings have the same tabs as a room's, plus Rooms.
 - **Room menu** on each room in the sidebar (right-click or ⋯): mark as read, invite,
   settings, copy the address, leave, delete.
-- **Themes:** dark (the default), light, or follow the system. Switch from the button
+- **Themes:** dark, light, or follow the system (the default; dark unless the system prefers light). Switch from the button
   next to your name, or under Appearance in your profile.
 - **Agents** (`GET /_fcs/v1/agents`):
   - An *Agents* list for starting direct chats.
@@ -61,7 +63,9 @@ federating servers and scripted agents.
   ("Connected as …") and the token's last four characters, check it again, replace it or disconnect.
 - **Server admin** (`/_fcs/admin/v1`, shown to server admins):
   - An overview, plus users, rooms, media, federation destinations and the audit log.
-  - Actions on each: deactivate a user, shut down a room, quarantine media, retry federation, remove a
+  - Actions on each: create a password user, set a user's password, make them an admin or not,
+    deactivate or reactivate them, sign them out, shut down or unblock a room, quarantine or delete
+    media (local, and cached remote media, whose cache can be purged), retry federation, remove a
     user's AI provider key or connections. The overview counts who connected each service.
 - **Phones:** under 48rem the layout becomes a single column with the spaces as a strip
   across the top. The room list is a drawer (☰ in the room header); the member list, thread
@@ -82,8 +86,11 @@ add the dev server's URL (for example `http://localhost:5173/*`) to
 `auth.sso_redirect_allowlist` and its origin to `cors.allow_origins`.
 
 Without `VITE_HOMESERVER_URL`, the client asks its own origin for `config.json`
-(the demo host serves it). Failing that, it assumes the server is mounted at
-`<origin>/chat`.
+(the demo host and `fcs run` serve it). Failing that, it assumes the server is
+mounted at `<origin>/chat`.
+
+`npm run build:package` builds the client into `src/fast_chat_server/web`, where
+the release workflow puts it so that `fcs run` serves it at `/`.
 
 ## Layout
 
@@ -120,7 +127,7 @@ federating with each other. It runs them with `uv run`, so it needs `uv` and
 the Python extras (`uv sync --all-extras`). It then drives the client
 in Chromium:
 
-- `tests/single-server.mjs`: rooms, invites, typing, reactions, replies, edits, threads, an image, deletion, a helpdesk DM with tool approval, a Markdown table, a CSV the agent sends (downloaded), documents in the panel (rendering, source, download, versions, sanitizing, a CSV table), sanitizing of formatted messages (scripts, handlers, images, `javascript:` links), an agent in a group room, and the admin console.
+- `tests/single-server.mjs`: rooms, invites, typing, reactions, replies, edits, threads, an image, deletion, a helpdesk DM with tool approval, a Markdown table, a CSV the agent sends (downloaded), documents in the panel (rendering, source, download, versions, sanitizing, a CSV table), sanitizing of formatted messages (scripts, handlers, images, `javascript:` links), an agent in a group room, spaces, the temporary-user sign-in, password sign-up and sign-in, and the admin console.
 - `tests/federation.mjs`: an invite across servers, history from before the join, messages and reactions both ways, an agent on one server answering a user on the other, and the federation admin page.
 - `tests/ai-provider.mjs`: the Writer agent on eng runs on each person's own AI provider. Bob can't message it until he sets up a provider (a fake OpenAI-compatible server the harness runs), then it answers on his model and key; Alice, without one, gets the notice in a group room; the admin sees Bob's provider (without the key) and removes it.
 - `tests/documents.mjs`: resizing the document panel, and editing a document. Alice edits while Bob sees she is and can't start; her save is version 2, which Bob's panel follows. Bob edits while a version 3 arrives: he's warned and saves anyway (version 4, renamed). Cancelling unsaved changes asks first.
@@ -131,4 +138,4 @@ A scenario fails on any page error or unexpected HTTP error. Failures leave
 screenshots and server logs in `test-results/`; `SCREENSHOTS=1` saves a
 screenshot at each step as well. The ports can be changed with
 `FCS_TEST_OIDC_PORT`, `FCS_TEST_ENG_PORT`, `FCS_TEST_SALES_PORT` and
-`FCS_TEST_LLM_PORT` (the fake LLM server).
+`FCS_TEST_LLM_PORT` (the fake LLM server) and `FCS_TEST_JIRA_PORT` (the fake Jira).

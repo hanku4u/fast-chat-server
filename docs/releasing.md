@@ -54,19 +54,20 @@ needs a secret in the repository.
 ## Making a release
 
 1. Set the version in `src/fast_chat_server/__init__.py` (for example
-   `0.2.0`, or `0.2.0rc1` for a pre-release) and merge it to the default branch.
+   `0.3.0`, or `0.3.0rc1` for a pre-release) and merge it to the default branch.
 2. Tag that commit and push the tag:
 
    ```bash
-   git tag v0.2.0
-   git push origin v0.2.0
+   git tag v0.3.0
+   git push origin v0.3.0
    ```
 
 3. The workflow then:
    - runs the whole CI suite (`ci.yml`);
+   - builds the web client into the package;
    - checks that the tag matches `__version__`, and stops if it doesn't;
-   - builds the wheel and sdist and runs `twine check --strict` on them;
-   - builds the web client into the package and checks it's in the wheel;
+   - builds the wheel and sdist, runs `twine check --strict` on them, and checks
+     the web client is in the wheel;
    - installs the wheel in a clean Python 3.11 environment, creates a password
      user with `fcs user add`, starts `fcs run`, and checks the web client is
      served and the user can sign in;
@@ -85,7 +86,7 @@ Try it with:
 
 ```bash
 pip install --index-url https://test.pypi.org/simple/ \
-  --extra-index-url https://pypi.org/simple/ 'fast-chat-server[server]==0.1.0.dev7'
+  --extra-index-url https://pypi.org/simple/ 'fast-chat-server[server]==0.2.0.dev7'
 ```
 
 The dependencies come from the real PyPI (`--extra-index-url`). On TestPyPI the

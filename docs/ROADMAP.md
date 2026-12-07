@@ -23,8 +23,10 @@ friendly users can run without them; a production rollout should not.
 
 **Today:** nothing limits how often a client can send messages, create rooms,
 upload media, log in or join. Only agents are rate limited (per agent and room,
-in `agents/runtime.py`). One buggy frontend loop can fill the database and fan
-out to every federated server.
+in `agents/runtime.py`), and failed password logins lock a user name for a
+while (`auth.login_attempts_per_window`, in `services/auth.py`). Media has a
+size limit and an optional per-user quota, but no rate limit. One buggy
+frontend loop can fill the database and fan out to every federated server.
 
 **Done looks like:** per-user and per-IP token buckets for the expensive
 endpoints (send, createRoom, join, invite, upload, login), `M_LIMIT_EXCEEDED`
@@ -146,8 +148,9 @@ a single elected worker; a tested multi-process deployment in CI.
 
 ### Server discovery and keys
 
-**Today:** discovery uses `/.well-known/matrix/server` and then the server name
-on port 8448 (`federation/client.py`). There are no SRV lookups and no notary
+**Today:** discovery uses static routes from `federation.servers`, then
+`/.well-known/matrix/server`, then the server name on port 8448
+(`federation/client.py`). There are no SRV lookups and no notary
 servers: keys are fetched only from the server itself (`federation/keyring.py`).
 New rooms use version 10 or 11 (`CREATABLE_ROOM_VERSIONS`). Rooms on other
 servers can be joined, and invites accepted, for versions 3 to 11

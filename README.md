@@ -86,12 +86,14 @@ matrix.install(app, client_prefix="/chat")
 | `/.well-known/matrix/*` | discovery for clients and servers |
 | `/chat/_matrix/client/*` | Client-Server API (the prefix is up to you) |
 | `/chat/_matrix/media/*` | legacy media paths: upload and config (download only with `media.allow_unauthenticated_download`); authenticated downloads use `/chat/_matrix/client/v1/media/*` |
-| `/chat/_fcs/v1/*` | extensions: SSO callback, server info, agent catalogue |
-| `/_matrix/key/*` | this server's signing keys |
-| `/_matrix/federation/*` | Server-Server API |
+| `/chat/_fcs/v1/*` | extensions: SSO callback, server info, agent catalogue, people's AI provider and connection settings |
+| `/chat/_fcs/admin/v1/*` | admin API (see [Server administration](#server-administration)) |
+| `/_matrix/key/*` | this server's signing keys (not with `federation.mode=disabled`) |
+| `/_matrix/federation/*` | Server-Server API (not with `federation.mode=disabled`) |
+| `/_fcs/metrics` | Prometheus metrics, only with `metrics.enabled` |
 
 Matrix requires the well-known, key and federation paths at the domain root, so
-only the client API takes the prefix. The server starts and stops with the host
+only the client API and the `_fcs` extensions take the prefix. The server starts and stops with the host
 app's lifespan. Matrix routes have their own error handlers and CORS settings, so
 the host app's middleware choices don't change the Matrix wire format.
 
@@ -124,7 +126,8 @@ Settings(
 Create the GitLab application with the scopes `openid profile email` and the
 redirect URI `https://<host>/chat/_fcs/v1/sso/callback`. Clients use the standard
 Matrix SSO flow (`m.login.sso`, then `m.login.token`). Membership in an allowed
-group is read from the ID token's `groups_direct` claim.
+group is read from the ID token's `groups_direct` claim (set
+`include_inherited_groups` to also count memberships inherited from parent groups).
 
 ## LLM agents
 
@@ -137,7 +140,7 @@ from fast_chat_server.agents import AgentContext, MatrixAgent, on
 helpdesk = MatrixAgent(
     localpart="helpdesk",  # becomes @helpdesk:eng.corp.example
     display_name="Helpdesk",
-    model="anthropic:claude-sonnet-5-5",  # any Pydantic AI model
+    model="anthropic:claude-sonnet-5-5",  # any Pydantic AI model (this one needs pydantic-ai's anthropic extra)
     instructions="You are the IT helpdesk for Engineering. Be brief.",
     triggers=[on.mention(), on.direct_message(), on.command("!ticket")],
     deps_factory=lambda ctx: TicketService(),  # your own dependencies → ctx.deps.app
@@ -216,9 +219,12 @@ Extras add optional parts: `server` (uvicorn, for `fcs run`), `postgres`,
 `pip install 'fast-chat-server[server,postgres,redis]'`.
 
 Other commands: `fcs user` manages password users (`add`, `passwd`, `admin`,
-`no-admin`), `fcs media` moves media into S3 and checks the store,
-`fcs migrate` applies database migrations (they also run at startup
-unless `FCS_AUTO_MIGRATE=false`), and `fcs gen-key` creates a signing key.
+`no-admin`), `fcs media` moves media into S3, checks the store and removes
+old copies of other servers' media (`copy-from-local`, `check`,
+`purge-remote`), `fcs migrate` applies database migrations (they also run at
+startup unless `FCS_AUTO_MIGRATE=false`), `fcs gen-key` creates a signing key,
+`fcs retire-key` prints the `old_verify_keys` entry for a key being replaced,
+and `fcs mock-oidc` runs a fake GitLab for development.
 
 ## Configuration
 
@@ -294,7 +300,7 @@ room or user ID. Main series:
 | `fcs_federation_pdus_received_total` | `origin`, `result` (accepted, rejected) |
 | `fcs_federation_pdus_sent_total`, `fcs_federation_edus_sent_total` | `destination` |
 | `fcs_federation_destination_backing_off` | `destination` (1 while deliveries fail) |
-| `fcs_agent_runs_total`, `fcs_agent_run_duration_seconds`, `fcs_agent_tokens_total` | `agent`, `status` / `kind` |
+| `fcs_agent_runs_total`, `fcs_agent_run_duration_seconds`, `fcs_agent_tokens_total` | `agent`, plus `status` on runs and `kind` on tokens |
 | `fcs_agent_approval_requests_total` | `agent` (runs that paused for a human's approval) |
 
 With several worker processes, set `PROMETHEUS_MULTIPROC_DIR` to a shared,
@@ -368,7 +374,8 @@ The [roadmap](docs/ROADMAP.md) has the full list, with priorities.
   worker only.
 - GitLab group membership is checked at login, not when tokens are refreshed.
 - `docker-compose.yml` has been run end to end (SSO login, rooms, messages) with
-  Redis standing in for Dragonfly; the Dragonfly image itself is untested.
+  Redis standing in for Dragonfly. CI runs the test suite against the Dragonfly
+  image, but the compose file itself hasn't been run end to end with it.
 
 ## Development
 
@@ -386,8 +393,10 @@ export FCS_TEST_REDIS_URL=redis://localhost:6379/0      # Redis or Dragonfly
 uv run pytest
 ```
 
-The Postgres test database is wiped before each test, so use a dedicated
-database. CI runs the matrix {SQLite, Postgres} × {in-memory, Redis, Dragonfly}.
+The Postgres test database is wiped before each test, and the Redis database
+index flushed, so use dedicated ones. CI runs SQLite with the in-memory bus
+(Python 3.11 and 3.13) and with Redis, and Postgres with the in-memory bus,
+Redis and Dragonfly.
 
 To create a migration after changing `storage/models.py`:
 

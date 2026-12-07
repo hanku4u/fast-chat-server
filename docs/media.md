@@ -72,10 +72,7 @@ raises 404 `M_NOT_FOUND` when:
 - the media ID does not match `^[A-Za-z0-9_-]{1,255}$` (this also blocks path
   traversal; see the test below),
 - there is no `media` row, or the row is quarantined,
-- the file is missing on disk.
-
-It also returns 404 (and logs a warning) when the row exists but the store has
-no file.
+- the row exists but the store has no file (this also logs a warning).
 
 When the store has the file on local disk, the response is a Starlette
 `FileResponse` (which handles range requests). Otherwise it is a
@@ -83,7 +80,7 @@ When the store has the file on local disk, the response is a Starlette
 
 | Header | Value |
 |---|---|
-| `Content-Type` | The stored content type (as sent by the uploader) |
+| `Content-Type` | The stored content type (as sent by the uploader), or `application/octet-stream` if it can't be sent as a header (`safe_content_type`) |
 | `Content-Disposition` | `inline` for the types in `INLINE_TYPES` (PNG, JPEG, GIF, WebP, plain text, MP3, Ogg audio, MP4, WebM), else `attachment`; `filename*=utf-8''...` from the URL's `fileName` or the stored upload name |
 | `Content-Security-Policy` | `sandbox; default-src 'none'; script-src 'none'; ...` |
 | `Cross-Origin-Resource-Policy` | `cross-origin` |
@@ -258,7 +255,7 @@ Copies are kept until nobody has viewed them for `media.remote_cache_days`
 - **The sweep:** `RemoteMediaService` starts a task with the server (when
   `remote_cache_days > 0`). It first runs a minute after startup, then hourly.
   Each run takes a lease on the bus (`Cache.add`, set-if-absent with an expiry,
-  `SETNX` on Redis), so with several workers only one sweeps per hour.
+  `SET ... NX PX` on Redis), so with several workers only one sweeps per hour.
 - **`purge_remote_copies(db, store, older_than_ms)`:** selects copies with
   `last_access_ts` older than the cutoff that aren't quarantined, 500 at a time,
   oldest first. It deletes each file, then the rows (only if still older than
@@ -298,11 +295,17 @@ All under `{prefix}/_fcs/admin/v1`, server admins only (`require_admin` in
 | GET | `/media` | List media, newest first; `limit` (default 100), `from` (offset), `user_id`, `quarantined` filters |
 | POST | `/media/{mediaId}/quarantine` | Sets `quarantined = true`; downloads return 404 |
 | POST | `/media/{mediaId}/unquarantine` | Clears the flag; the file is served again |
-| DELETE | `/media/{mediaId}` | Deletes the row in a transaction, then `MediaService.delete_file()` unlinks the file |
+| DELETE | `/media/{mediaId}` | Deletes the row in a transaction, then `MediaService.delete_file()` deletes the file from the store |
+| GET | `/media/remote` | List copies of other servers' media, most recently viewed first; `limit`, `from`, `origin`, `quarantined` filters |
+| POST | `/media/remote/purge` | Removes copies not viewed for `older_than_days` (body; default `media.remote_cache_days`). Quarantined copies are kept |
+| POST | `/media/remote/{origin}/{mediaId}/quarantine` | Blocks a remote media ID; works before it was ever fetched (a placeholder row) |
+| POST | `/media/remote/{origin}/{mediaId}/unquarantine` | Clears the flag; a placeholder that was never fetched is removed |
+| DELETE | `/media/remote/{origin}/{mediaId}` | Removes the copy (row and file); it is fetched again if someone asks for it |
 
 `delete_file()` only acts on IDs matching the media ID pattern and ignores a
 missing file. Deleting media does not touch events that reference the `mxc://`
-URI. `GET /_fcs/admin/v1/server` reports the total media count and bytes.
+URI. `GET /_fcs/admin/v1/server` reports the media count and bytes, the
+backend, and the count and bytes of remote copies.
 
 ## Tests
 
@@ -321,15 +324,18 @@ URI. `GET /_fcs/admin/v1/server` reports the total media count and bytes.
   endpoint (signature required, the two-part body, quarantine), copies not served
   onwards, failures (404, unreachable and remembered, too large leaves nothing),
   `remote_fetch` off, `allow_remote=false`, a pre-v1.11 server, redirects
-  (followed, and refused into private addresses), a 1 MiB file.
+  (followed, and refused into private addresses), a 1 MiB file, expiry of unused
+  copies, and the remote media admin API.
 - `tests/unit/test_media_store.py`: the store contract, run against both
   backends (S3 on moto's in-process server, or a real service with
   `FCS_TEST_S3_ENDPOINT`, `FCS_TEST_S3_ACCESS_KEY`, `FCS_TEST_S3_SECRET_KEY`).
 - `tests/unit/test_media_store_s3.py`: multipart uploads (and aborting a failed
   one), the prefix, presigned URLs, settings validation.
-- `tests/integration/test_media.py`: a server on S3 (upload, streamed download,
-  admin delete), redirect downloads, remote copies kept in the bucket, and
-  `fcs media copy-from-local` / `check` moving a server from disk to S3.
+- `tests/integration/test_media.py`: streamed downloads, a missing file is a
+  404, a failed store leaves no row, a server on S3 (upload, streamed download,
+  admin delete), redirect downloads, remote copies kept in the bucket,
+  `fcs media copy-from-local` / `check` moving a server from disk to S3, and
+  `fcs media purge-remote`.
 - `tests/unit/test_multipart.py`: the multipart reader and writer, split at every
   chunk size, malformed bodies, the size limit.
 - `examples/vue-client/tests/federation.mjs`: an image posted on each server

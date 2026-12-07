@@ -1,7 +1,8 @@
 # Demo: two departments, the web client and agents
 
 `server.py` is a small FastAPI host app. It mounts fast-chat-server with
-`MatrixServer.install()`, adds two demo agents and serves the
+`MatrixServer.install()`, adds demo agents (Helpdesk and Echo, plus Writer and
+Tracker when configured; see below) and serves the
 [example web client](../vue-client) from the same origin. The agents run on
 scripted Pydantic AI models, so the demo needs no LLM API key.
 
@@ -85,9 +86,10 @@ on its own.
    she joined loads from eng. Carol can add sales' own Helpdesk, which then
    answers alice too.
 4. **Administration.** Sign in as admin (eng) or carol (sales) and open
-   **Server admin**. It shows server statistics, users (deactivate, sign out),
-   rooms (shut down), media (quarantine, delete), federation destinations (with
-   retry) and the audit log.
+   **Server admin**. It shows server statistics, users (deactivate, reactivate,
+   sign out, make admin), rooms (shut down, unblock), media (quarantine, delete;
+   local and cached remote), federation destinations (with retry) and the audit
+   log.
 
 ## Configuration
 

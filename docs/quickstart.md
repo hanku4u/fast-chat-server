@@ -91,10 +91,11 @@ name. For local development only (see `auth.dev_login` in
 
 ## 3. Add it to your own FastAPI app
 
-Install the package with the agents extra into your project:
+Install the package with the agents and server extras into your project (the
+server extra brings uvicorn, used below and by `fcs mock-oidc`):
 
 ```bash
-pip install 'fast-chat-server[agents]'
+pip install 'fast-chat-server[agents,server]'
 ```
 
 Save this as `app.py`:
