@@ -42,4 +42,16 @@ h2 { margin: 0; font-size: 1.2rem; }
 .flush .content { padding: 0; border-top: 1px solid var(--border); display: flex; flex-direction: column; }
 .flush .content > * { flex: 1; min-height: 0; }
 footer { padding: 0.8rem 1.1rem; background: var(--panel-alt); }
+
+/* Phones: dialogs are bottom sheets, full width, and scroll their content
+   rather than running off the screen. */
+@media (max-width: 48rem) {
+  .backdrop { padding-top: 0; align-items: flex-end; }
+  .modal, .modal.wide { width: 100%; max-height: 92vh; max-height: 92dvh; border-radius: 12px 12px 0 0; }
+  header { padding: 0.75rem 0.9rem 0.5rem; }
+  h2 { font-size: 1.05rem; }
+  .content { padding: 0 0.9rem max(0.9rem, env(safe-area-inset-bottom)); }
+  .flush .content { padding: 0; }
+  footer { padding: 0.7rem 0.9rem max(0.7rem, env(safe-area-inset-bottom)); }
+}
 </style>

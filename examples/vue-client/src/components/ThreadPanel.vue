@@ -52,4 +52,10 @@ h3 { margin: 0; font-size: 1rem; }
 .messages { flex: 1; overflow-y: auto; padding: 0.5rem 0; }
 .divider { margin: 0.5rem 1.25rem; border-bottom: 1px solid var(--border); padding-bottom: 0.25rem; }
 .pad { padding: 1rem; }
+
+/* Phones: a thread is a full-screen sheet over the room, like the member list. */
+@media (max-width: 48rem) {
+  .panel { position: fixed; inset: 56px 0 0; z-index: 30; border-left: none; }
+  .messages { padding-bottom: max(0.5rem, env(safe-area-inset-bottom)); }
+}
 </style>

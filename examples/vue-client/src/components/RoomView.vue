@@ -10,6 +10,7 @@ import {
   isAgent,
   isDirect,
   missingConnections,
+  navOpen,
   notify,
   openAiSettings,
   openConnections,
@@ -17,6 +18,7 @@ import {
   ownProviderAgent,
   panel,
   providerConfigured,
+  toggleNav,
 } from "../lib/store";
 import { buildTimeline, type TimelineItem } from "../lib/timeline";
 
@@ -276,6 +278,15 @@ onUnmounted(() => document.removeEventListener("visibilitychange", markRead));
 <template>
   <section class="room">
     <header class="room-header">
+      <button
+        class="icon nav-toggle"
+        aria-label="Open room list"
+        aria-controls="room-list"
+        :aria-expanded="navOpen"
+        @click="toggleNav"
+      >
+        <span aria-hidden="true">☰</span>
+      </button>
       <span class="kind" aria-hidden="true">{{ direct ? "@" : "#" }}</span>
       <h2>{{ room.name }}</h2>
       <span v-if="servers.length > 1" class="badge" :title="servers.join(', ')">⇄ {{ servers.length }} servers</span>
@@ -366,6 +377,7 @@ h2 { margin: 0; font-size: 1rem; overflow: hidden; text-overflow: ellipsis; flex
 .tool-count { font-size: 0.78rem; font-weight: 600; }
 .timeline { flex: 1; overflow-y: auto; padding-bottom: 0.5rem; }
 .history-edge { text-align: center; padding: 0.75rem; }
+.nav-toggle { display: none; }
 .date { display: flex; align-items: center; margin: 1rem 1rem 0.5rem; color: var(--muted); font-size: 0.75rem; font-weight: 600; }
 .date::before, .date::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
 .date span { padding: 0 0.6rem; }
@@ -382,4 +394,22 @@ h2 { margin: 0; font-size: 1rem; overflow: hidden; text-overflow: ellipsis; flex
 }
 .provider-hint span { flex: 1; }
 .provider-hint .dismiss { padding: 0 0.3rem; font-size: 0.8rem; }
+
+/* Phones: the room list opens from a button here, and the header keeps only
+   what is needed to read the room and act on it. */
+@media (max-width: 48rem) {
+  .room-header { height: 48px; padding: 0 0.35rem; gap: 0.2rem; }
+  .nav-toggle { display: inline-flex; font-size: 1.15rem; padding: 0.4rem 0.5rem; }
+  .kind { font-size: 1.15rem; }
+  h2 { max-width: none; flex: 1 1 auto; min-width: 0; }
+  .divider, .topic { display: none; }
+  .tool { padding: 0.4rem 0.4rem; }
+  .tool-count { display: none; }
+  .state { padding-left: 3.4rem; padding-right: 0.75rem; }
+  .date { margin: 0.9rem 0.75rem 0.4rem; }
+  .provider-gate { margin: 0 0.75rem 0.75rem; padding: 0.75rem; gap: 0.6rem; }
+  .provider-gate p { min-width: 0; }
+  .provider-hint { margin: 0 0.6rem 0.4rem; flex-wrap: wrap; }
+  .provider-hint span { flex: 1 1 100%; }
+}
 </style>

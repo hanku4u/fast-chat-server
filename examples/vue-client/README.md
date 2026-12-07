@@ -63,6 +63,11 @@ federating servers and scripted agents.
   - An overview, plus users, rooms, media, federation destinations and the audit log.
   - Actions on each: deactivate a user, shut down a room, quarantine media, retry federation, remove a
     user's AI provider key or connections. The overview counts who connected each service.
+- **Phones:** under 48rem the layout becomes a single column with the spaces as a strip
+  across the top. The room list is a drawer (☰ in the room header); the member list, thread
+  and document panels are full-screen sheets; a tap on a message shows its actions; dialogs
+  are bottom sheets; form fields are 16px so iOS doesn't zoom; and the composer clears the
+  home indicator.
 
 ## Develop
 
@@ -120,6 +125,7 @@ in Chromium:
 - `tests/ai-provider.mjs`: the Writer agent on eng runs on each person's own AI provider. Bob can't message it until he sets up a provider (a fake OpenAI-compatible server the harness runs), then it answers on his model and key; Alice, without one, gets the notice in a group room; the admin sees Bob's provider (without the key) and removes it.
 - `tests/documents.mjs`: resizing the document panel, and editing a document. Alice edits while Bob sees she is and can't start; her save is version 2, which Bob's panel follows. Bob edits while a version 3 arrives: he's warned and saves anyway (version 4, renamed). Cancelling unsaved changes asks first.
 - `tests/connections.mjs`: the Tracker agent on eng works with a fake Jira the harness runs. Bob can't message it until he connects Jira (a wrong token is refused first); then it reads his issues with his token, and comments as him once he approves. In a group room Alice, who hasn't connected, gets the hint and the notice's button, and can't approve what Tracker does as Bob; the admin sees Bob's connection (without the token) and removes it.
+- `tests/mobile.mjs`: the same client at a phone's size (390×844, touch): the room list is closed until its button opens it and closes it again on a pick or the scrim; creating a room works from the drawer; nothing overflows sideways in the room, a thread, the member list or the admin console; a tap shows a message's actions; panel headers and the composer stay on screen; the composer doesn't trigger iOS zoom.
 
 A scenario fails on any page error or unexpected HTTP error. Failures leave
 screenshots and server logs in `test-results/`; `SCREENSHOTS=1` saves a

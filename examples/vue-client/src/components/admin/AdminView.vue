@@ -45,4 +45,14 @@ h1 { font-size: 1.3rem; margin: 0; }
 .tabs button:hover:not(:disabled) { background: none; color: var(--text); }
 .tabs button.active { border-bottom-color: var(--accent); color: var(--text); font-weight: 600; }
 main { padding: 1.25rem 2rem 3rem; max-width: 72rem; }
+
+/* Phones: the tabs scroll sideways and the tables (style.css) scroll instead of
+   squeezing every column into the width of the screen. */
+@media (max-width: 48rem) {
+  header { padding: 0.75rem 1rem 0; gap: 0.75rem; }
+  h1 { font-size: 1.1rem; }
+  .tabs { padding: 0.5rem 0.75rem 0; overflow-x: auto; }
+  .tabs button { padding: 0.55rem 0.7rem; white-space: nowrap; }
+  main { padding: 0.9rem 0.85rem 2rem; }
+}
 </style>

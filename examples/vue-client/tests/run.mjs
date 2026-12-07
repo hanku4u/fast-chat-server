@@ -12,9 +12,10 @@ import { connections } from "./connections.mjs";
 import { documents } from "./documents.mjs";
 import { federation } from "./federation.mjs";
 import { CLIENT_DIST, RESULTS, Session, startServers, stopServers } from "./harness.mjs";
+import { mobile } from "./mobile.mjs";
 import { singleServer } from "./single-server.mjs";
 
-const scenarios = { "single server": singleServer, federation, "own AI provider": aiProvider, connections, documents };
+const scenarios = { "single server": singleServer, federation, "own AI provider": aiProvider, connections, documents, mobile };
 
 if (!existsSync(CLIENT_DIST)) {
   console.error("Build the client first: npm run build");

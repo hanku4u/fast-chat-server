@@ -214,7 +214,7 @@ function openMenu(event: MouseEvent, e: Entry, direct = false): void {
 </script>
 
 <template>
-  <aside class="sidebar">
+  <aside id="room-list" class="sidebar" aria-label="Rooms and direct messages">
     <button v-if="currentSpace" class="brand space-header" :aria-label="`${currentSpace.name} menu`" @click="openSpaceMenu">
       <span class="title">{{ currentSpace.name }}</span>
       <span class="chevron" aria-hidden="true">⌄</span>
@@ -404,4 +404,19 @@ h3:hover { color: var(--sidebar-strong); }
 .me-name { color: var(--sidebar-strong); font-weight: 600; font-size: 0.85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .me-id { font-size: 0.72rem; color: var(--sidebar-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .me .icon { font-size: 1rem; padding: 0.4rem; }
+
+/* Phones: the list is a drawer (positioned by ChatLayout), so items get the
+   room a finger needs and the ⋯ buttons are always visible instead of hover-only. */
+@media (max-width: 48rem) {
+  .brand { height: 52px; }
+  .search { padding: 0.5rem 0.6rem 0.2rem; }
+  .search input { font-size: 1rem; padding: 0.45rem 0.55rem; }
+  .item { padding: 0.5rem 0.6rem; }
+  .entry .item { padding-right: 2.4rem; }
+  .more { display: block; padding: 0.4rem 0.5rem; }
+  .entry:hover .count { display: inline-block; }
+  .invite button { padding: 0.4rem 0.8rem; }
+  .me { padding: 0.4rem 0.5rem max(0.4rem, env(safe-area-inset-bottom)); }
+  .me .icon { min-width: 2.25rem; min-height: 2.25rem; }
+}
 </style>
